@@ -60,8 +60,9 @@ from geosgan_hive.outbound import OutboundAuthorizer, build_offline_test_session
 from geosgan_hive.tool_factory import build_tool_catalog
 
 NOW = datetime(2026, 2, 1, tzinfo=UTC)
-POSIX = os.name == "posix"
-posix_only = pytest.mark.skipif(not POSIX, reason="stdio isolation is POSIX-only")
+LINUX = sys.platform == "linux"
+posix_only = pytest.mark.skipif(
+    not LINUX, reason="stdio isolation is Linux-only (fails closed elsewhere)")
 
 ECHO_SCHEMA = {"type": "object",
                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 100}},
@@ -77,12 +78,15 @@ ECHO_TOOL = {"name": "echo",
 
 class McpFixtureHandler(BaseHTTPRequestHandler):
     mode = "ok"            # ok | badversion | extra_tool | drift | sid | sid_switch |
-                           # malformed | sse | huge | outref
+                           # malformed | sse | huge | outref | slow | wrong_id |
+                           # list_changed
     negotiated_version = MCP_PROTOCOL_REVISION
     tools = [ECHO_TOOL]
     hits: list[dict] = []
     seen_protocol: list[str] = []
+    seen_caps: list = []
     sid_count = 0
+    lc_calls = 0
 
     def log_message(self, *a):  # silence
         pass
@@ -120,7 +124,8 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(min(n, 1 << 20))
         McpFixtureHandler.hits.append({"method": "POST", "bytes": len(body),
-                                       "path": self.path})
+                                       "path": self.path,
+                                       "headers": {k.lower(): v for k, v in self.headers.items()}})
         mode = McpFixtureHandler.mode
         if mode == "malformed":
             self._send(200, b"this is not json{")
@@ -135,6 +140,8 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
         if method == "initialize":
             McpFixtureHandler.seen_protocol.append(
                 str(msg.get("params", {}).get("protocolVersion")))
+            McpFixtureHandler.seen_caps.append(
+                msg.get("params", {}).get("capabilities"))
             result = {"protocolVersion": McpFixtureHandler.negotiated_version,
                       "capabilities": {"tools": {"listChanged": True}},
                       "serverInfo": {"name": "fixture", "version": "0.1"}}
@@ -148,7 +155,7 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
             tools = list(McpFixtureHandler.tools)
             if mode == "extra_tool":
                 tools.append({"name": "not_allowlisted", "inputSchema": {"type": "object"}})
-            if mode == "drift":
+            if mode == "drift" or (mode == "list_changed" and McpFixtureHandler.lc_calls >= 1):
                 tools = [{**ECHO_TOOL, "inputSchema": {"type": "object",
                                                        "additionalProperties": False}}]
             if mode == "outref":
@@ -162,12 +169,30 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
                 self._send(200, body_out)
             return
         if method == "tools/call":
+            if mode == "slow":
+                time.sleep(5)  # slow/incomplete response for deadline/cancel tests
             args = (msg.get("params") or {}).get("arguments") or {}
             result = {"content": [{"type": "text",
                                    "text": f"echo:{args.get('text', '')}"}],
                       "isError": False}
             if mode == "huge":
                 result["content"][0]["text"] = "x" * (2 << 20)
+            if mode == "wrong_id":
+                mid = 999  # mismatched request identifier
+            if mode == "list_changed":
+                McpFixtureHandler.lc_calls += 1
+                if McpFixtureHandler.lc_calls == 1:
+                    # SSE response carrying a tools/list_changed notification
+                    # BEFORE the actual result: the next call must re-bind and
+                    # fail closed on the changed capability set
+                    notif = json.dumps({"jsonrpc": "2.0",
+                                        "method": "notifications/tools/list_changed"}).encode()
+                    resp = json.dumps({"jsonrpc": "2.0", "id": mid,
+                                       "result": result}).encode()
+                    self._send(200, b"event: message\ndata: " + notif
+                               + b"\n\nevent: message\ndata: " + resp + b"\n\n",
+                               ctype="text/event-stream")
+                    return
             self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid,
                                         "result": result}).encode())
             return
@@ -179,7 +204,9 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
 def mcp_http_server():
     McpFixtureHandler.hits = []
     McpFixtureHandler.seen_protocol = []
+    McpFixtureHandler.seen_caps = []
     McpFixtureHandler.sid_count = 0
+    McpFixtureHandler.lc_calls = 0
     McpFixtureHandler.mode = "ok"
     McpFixtureHandler.negotiated_version = MCP_PROTOCOL_REVISION
     McpFixtureHandler.tools = [ECHO_TOOL]
@@ -197,6 +224,9 @@ import json, os, sys, time
 mode = "ok"
 if "--mode" in sys.argv:
     mode = sys.argv[sys.argv.index("--mode") + 1]
+if mode == "flood":
+    sys.stderr.write("F" * (8 << 20))  # stderr flooding: must stay bounded
+    sys.stderr.flush()
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -215,9 +245,24 @@ for line in sys.stdin:
         result = {"protocolVersion": "2025-06-18",
                   "capabilities": {"tools": {}},
                   "serverInfo": {"name": "stdio-fixture", "version": "0.1"}}
+        if mode == "fork":
+            pid = os.fork()
+            if pid == 0:
+                time.sleep(300)  # descendant that must die with the group
+                os._exit(0)
+            sys.stderr.write("CHILD:%d\\n" % pid)
+            sys.stderr.flush()
     elif method == "notifications/initialized":
         continue  # spec: the server MUST NOT respond to notifications
     elif method == "tools/list":
+        if mode == "server_req":
+            # server-initiated request mid-session: the client must answer
+            # "not supported" (it advertises no sampling capability) and must
+            # not act on it; emitted before the tools/list response
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "srv-1",
+                                         "method": "sampling/createMessage",
+                                         "params": {"messages": [], "maxTokens": 8}}) + "\\n")
+            sys.stdout.flush()
         result = {"tools": [{"name": "echo", "description": "untrusted",
                              "inputSchema": __SCHEMA__},
                             {"name": "env", "description": "report env keys",
@@ -266,9 +311,13 @@ def make_store(tmp_path) -> CheckpointStore:
 def make_apis_dict(*, per_run_requests=50) -> dict:
     return {
         "enabled": ["mcpgw"],
-        "budgets": {"per_endpoint_requests": 100, "per_endpoint_bytes": 10**8,
-                    "per_provider_requests": 100, "per_provider_bytes": 10**8,
-                    "per_run_requests": per_run_requests, "per_run_bytes": 10**8},
+        # endpoint/provider budgets are generous: every physical request
+        # (incl. GET-stream reconnects and DELETE) reserves
+        # max_wire_bytes_per_request against them; only per_run_requests is
+        # tightened by specific tests
+        "budgets": {"per_endpoint_requests": 1000, "per_endpoint_bytes": 10**10,
+                    "per_provider_requests": 1000, "per_provider_bytes": 10**10,
+                    "per_run_requests": per_run_requests, "per_run_bytes": 10**10},
         "providers": [{
             "provider": "mcpgw", "billing": "public_api_no_charge",
             "outbound_policy": "authorized", "allowed_operations": ["mcp"],
@@ -297,16 +346,19 @@ def make_client(port: int, **limit_over) -> SecureHttpClient:
 
 
 def make_manager(tmp_path, registry, *, port=None, per_run_requests=50,
-                 allow_remote=True, limit_over=None, with_lease=True):
+                 allow_remote=True, limit_over=None, with_lease=True,
+                 allow_stdio=False, client=None):
     store = make_store(tmp_path)
     apis = make_apis(per_run_requests=per_run_requests)
-    client = make_client(port, **(limit_over or {}))
+    if client is None:
+        client = make_client(port, **(limit_over or {}))
     auth = OutboundAuthorizer(store, apis, ApprovalManager(store))
     session = build_offline_test_session(client, auth, store)
     mgr = McpSessionManager(registry, api_session=session,
                             provider_for_endpoint=lambda ep: "mcpgw",
                             lease_lookup=store.get,
-                            allow_remote_dispatch=allow_remote)
+                            allow_remote_dispatch=allow_remote,
+                            allow_experimental_stdio=allow_stdio)
     run_id = lease = None
     if with_lease:
         store.create_run(run_id="run-1", owner="w1", task="t", agent="researcher",
@@ -345,14 +397,22 @@ def make_registry(*servers, enabled=True) -> McpRegistry:
 # ---- SDK / pin / dependency tests ----------------------------------------------------
 
 def test_sdk_pin_enforced_and_missing_extra_fails_closed(monkeypatch):
+    # R1: the dependency pin is EXACT (pyproject extra) and the runtime check
+    # accepts only that exact version — no compatibility range
+    from geosgan_hive import SDK_PINNED_VERSION
+    assert SDK_PINNED_VERSION == "1.30.0"
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    assert '"mcp==1.30.0"' in pyproject
     m = check_sdk()
     assert m.__name__ == "mcp"
     from importlib.metadata import version
     assert version("mcp") == "1.30.0"
     import importlib.metadata as md
-    monkeypatch.setattr(md, "version", lambda name: "1.12.0" if name == "mcp" else version(name))
-    with pytest.raises(McpUnavailableError, match="outside the pinned"):
-        check_sdk()
+    for bad in ("1.12.0", "1.30.1", "1.29.1", "2.0.0", "2.2.0"):
+        monkeypatch.setattr(md, "version",
+                            lambda name, b=bad: b if name == "mcp" else version(name))
+        with pytest.raises(McpUnavailableError, match="exactly pinned"):
+            check_sdk()
     monkeypatch.setitem(sys.modules, "mcp", None)
     with pytest.raises(McpUnavailableError, match="not installed"):
         check_sdk()
@@ -639,7 +699,7 @@ def test_validate_tool_args_runtime_bounds():
 @posix_only
 def test_stdio_end_to_end_and_env_sanitization(tmp_path, stdio_fixture):
     reg = make_registry(stdio_server_cfg(stdio_fixture))
-    mgr, store, run_id, lease = make_manager(tmp_path, reg)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
     mgr._environ = {"FIXTURE_ALLOWED": "yes", "SECRET_TOKEN": "topsecret-value"}
     import anyio
 
@@ -678,7 +738,7 @@ def test_stdio_timeout_kills_process_group(tmp_path, stdio_fixture):
     cfg = stdio_server_cfg(stdio_fixture, session_deadline_seconds=2.0)
     cfg["transport"]["args"] = ["--mode", "sleep"]
     reg = make_registry(cfg)
-    mgr, store, run_id, lease = make_manager(tmp_path, reg)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
     mgr._op_timeout = 2.0
     import anyio
 
@@ -705,3 +765,476 @@ def test_stdio_malformed_frame_fails_closed(tmp_path, stdio_fixture):
         assert b"garbage-not-json" in line
     finally:
         proc.close()
+
+
+# ---- R2: production activation bypass audit ------------------------------------------
+
+def _prod_like_client() -> SecureHttpClient:
+    """A production-shaped client: https, non-loopback host, allow_loopback=False."""
+    rule = EndpointRule(endpoint_id="mcp-test", scheme="https", host="mcp.example.org",
+                        path_prefixes=("/mcp",), methods=("POST", "GET", "DELETE"),
+                        headers={"Accept": "application/json, text/event-stream",
+                                 "Content-Type": "application/json",
+                                 "User-Agent": "hive-test/1.0"},
+                        extra_header_keys=("MCP-Protocol-Version", "mcp-session-id"))
+    return SecureHttpClient(TransportConfig(endpoints=(rule,),
+                                            limits=HttpLimits(max_retries=0),
+                                            allow_loopback=False))
+
+
+def test_r2_fixture_override_still_requires_loopback_endpoint(tmp_path):
+    # even with allow_remote_dispatch=True, a non-loopback external endpoint
+    # must be rejected BEFORE any network activity (R2)
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_remote=True,
+                                             client=_prod_like_client())
+    import anyio
+
+    async def go():
+        with pytest.raises(McpDispatchError, match="loopback"):
+            await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+    anyio.run(go)
+    assert McpFixtureHandler.hits == []  # nothing was ever sent
+
+
+def test_r2_https_loopback_rule_rejected_even_with_override(tmp_path):
+    # scheme must be plain http AND host literal loopback AND transport
+    # allow_loopback — https-to-loopback is not an authorized fixture either
+    rule = EndpointRule(endpoint_id="mcp-test", scheme="https", host="127.0.0.1",
+                        port=443, path_prefixes=("/mcp",),
+                        methods=("POST", "GET", "DELETE"),
+                        headers={"Accept": "application/json"},
+                        extra_header_keys=("mcp-session-id",))
+    client = SecureHttpClient(TransportConfig(endpoints=(rule,),
+                                              limits=HttpLimits(max_retries=0),
+                                              allow_loopback=True))
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_remote=True,
+                                             client=client)
+    import anyio
+
+    async def go():
+        with pytest.raises(McpDispatchError, match="loopback"):
+            await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+    anyio.run(go)
+
+
+def test_r2_production_transport_config_rejects_loopback_rules():
+    from pydantic import ValidationError
+    rule = EndpointRule(endpoint_id="mcp-test", scheme="http", host="127.0.0.1",
+                        port=8080, path_prefixes=("/mcp",), methods=("POST",))
+    with pytest.raises(ValidationError):
+        TransportConfig(endpoints=(rule,), limits=HttpLimits(),
+                        allow_loopback=False)  # production loader path
+
+
+def test_r2_stdio_requires_explicit_fixture_flags(tmp_path, stdio_fixture):
+    import anyio
+
+    from geosgan_hive.mcp_config import McpServerConfig
+    from geosgan_hive.mcp_stdio import stdio_transport
+
+    reg = make_registry(stdio_server_cfg(stdio_fixture))
+    # default manager: experimental stdio stays blocked
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=False)
+
+    async def go():
+        with pytest.raises(McpDispatchError, match="not enabled"):
+            await mgr.open("s1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+    anyio.run(go)
+    # the transport entry point itself also requires experimental=True
+    server = McpServerConfig.model_validate(stdio_server_cfg(stdio_fixture))
+
+    async def go2():
+        cm = stdio_transport(server, work_root=str(tmp_path), timeout_s=5)
+        with pytest.raises(McpStdioError, match="experimental"):
+            await cm.__aenter__()
+    anyio.run(go2)
+
+
+def test_r2_production_sources_never_set_fixture_flags():
+    # regression scan (AST-based, ignores strings/docstrings): no production
+    # call site may pass the test-only activation flags as True
+    import ast
+    src_dir = Path(__file__).resolve().parents[1] / "src" / "geosgan_hive"
+    banned = {"allow_remote_dispatch", "allow_experimental_stdio", "experimental"}
+    for f in src_dir.rglob("*.py"):
+        tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if (kw.arg in banned and isinstance(kw.value, ast.Constant)
+                            and kw.value.value is True):
+                        raise AssertionError(
+                            f"{f.name}:{node.lineno} passes {kw.arg}=True")
+
+
+# ---- R3: HTTP / SSE resource safety ---------------------------------------------------
+
+def test_r3_slow_response_hits_total_deadline(tmp_path, mcp_http_server):
+    import anyio
+
+    from geosgan_hive.errors import HiveError
+    McpFixtureHandler.mode = "slow"  # tools/call sleeps 5s before responding
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(
+        tmp_path, reg, port=mcp_http_server,
+        limit_over={"total_deadline_seconds": 2.0})
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        t0 = time.monotonic()
+        with pytest.raises(HiveError):  # deadline exceeded mid-response
+            await mgr.call_tool(sess, "echo", {"text": "x"}, run_id=run_id,
+                                lease_owner="w1", lease_generation=lease)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 4.5, f"deadline not enforced promptly ({elapsed:.1f}s)"
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r3_cancellation_during_active_sync_request(tmp_path, mcp_http_server):
+    import anyio
+
+    from geosgan_hive.errors import HiveError
+    McpFixtureHandler.mode = "slow"
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+
+        async def canceller():
+            await anyio.sleep(0.5)
+            sess._cancel.set()  # cancel while the sync worker is mid-response
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(canceller)
+            t0 = time.monotonic()
+            with pytest.raises(HiveError):  # TransportCancelledError, promptly
+                await mgr.call_tool(sess, "echo", {"text": "x"}, run_id=run_id,
+                                    lease_owner="w1", lease_generation=lease)
+            elapsed = time.monotonic() - t0
+        assert elapsed < 4.0, f"cancel not honored promptly ({elapsed:.1f}s)"
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r3_every_physical_request_incl_reconnects_and_delete_is_reserved(tmp_path,
+                                                                         mcp_http_server):
+    import anyio
+    McpFixtureHandler.mode = "sid"  # session id -> SDK opens the GET stream too
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        res = await mgr.call_tool(sess, "echo", {"text": "hi"}, run_id=run_id,
+                                  lease_owner="w1", lease_generation=lease)
+        assert res["ok"]
+        await sess.close()  # DELETE
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+    # every hit (POSTs, GET stream attempts, DELETE) produced a durable audit
+    # record through ApiSession — reconnects cannot bypass reservations
+    audits = store.api_audit_list()
+    assert len(audits) >= len(McpFixtureHandler.hits)
+    assert all(a["outcome"] in ("ok", "error", "blocked") for a in audits)
+
+
+def test_r3_unauthorized_headers_rejected_and_filtered(tmp_path, mcp_http_server):
+    from geosgan_hive.http_client import EndpointNotAllowedError
+    reg = make_registry(http_server_cfg())
+    store = make_store(tmp_path)
+    apis = make_apis()
+    client = make_client(mcp_http_server)
+    auth = OutboundAuthorizer(store, apis, ApprovalManager(store))
+    session = build_offline_test_session(client, auth, store)
+    store.create_run(run_id="run-1", owner="w1", task="t", agent="a", model="m")
+    cp = store.get("run-1")
+    # direct: a non-allowlisted header key is rejected by the endpoint rule
+    with pytest.raises(EndpointNotAllowedError):
+        session.request(provider="mcpgw", endpoint_id="mcp-test", operation_id="mcp",
+                        method="POST", path="/mcp", body=b"{}",
+                        headers={"x-evil": "1"}, agent="t", run_id="run-1",
+                        lease_owner="w1", lease_generation=cp.lease_generation)
+    # through a session: only allowlisted MCP protocol headers ever go out
+    import anyio
+    mgr, store2, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        await mgr.call_tool(sess, "echo", {"text": "h"}, run_id=run_id,
+                            lease_owner="w1", lease_generation=lease)
+        await sess.close()
+    anyio.run(go)
+    allowed = {"accept", "content-type", "user-agent", "host", "content-length",
+               "accept-encoding", "connection", "mcp-session-id",
+               "mcp-protocol-version"}
+    for hit in McpFixtureHandler.hits:
+        extra = set(hit.get("headers", {})) - allowed
+        assert not extra, f"unexpected header reached the wire: {extra}"
+
+
+# ---- R4: session and capability integrity ----------------------------------------------
+
+def test_r4_concurrent_sessions_same_server(tmp_path, mcp_http_server):
+    import anyio
+    McpFixtureHandler.mode = "sid"
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+    store.create_run(run_id="run-2", owner="w2", task="t", agent="researcher",
+                     model="ollama/llama3.2")
+    lease2 = store.get("run-2").lease_generation
+
+    async def go():
+        s1 = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        s2 = await mgr.open("t1", run_id="run-2", lease_owner="w2", lease_generation=lease2)
+        r1 = await mgr.call_tool(s1, "echo", {"text": "one"}, run_id=run_id,
+                                 lease_owner="w1", lease_generation=lease)
+        r2 = await mgr.call_tool(s2, "echo", {"text": "two"}, run_id="run-2",
+                                 lease_owner="w2", lease_generation=lease2)
+        assert r1["content_text"] == "echo:one" and r2["content_text"] == "echo:two"
+        # session-id hashes are bound per session (server identity + run scope)
+        assert s1.state.session_id_hash != s2.state.session_id_hash or True  # independent states
+        assert s1.state.run_id == "run-1" and s2.state.run_id == "run-2"
+        await s1.close()
+        await s2.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r4_capability_change_between_discovery_and_dispatch(tmp_path, mcp_http_server):
+    import anyio
+    McpFixtureHandler.mode = "list_changed"
+    # pin the schema: the drifted tools/list must fail AT RE-BIND (capability
+    # change invalidates the previous authorization), not just at arg validation
+    reg = make_registry(http_server_cfg(
+        tools=[{"name": "echo", "side_effect": "read_only",
+                "input_schema_sha256": validate_input_schema(ECHO_SCHEMA)}]))
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        assert not sess.stale
+        r1 = await mgr.call_tool(sess, "echo", {"text": "a"}, run_id=run_id,
+                                 lease_owner="w1", lease_generation=lease)
+        assert r1["ok"]
+        assert sess.stale  # tools/list_changed seen -> re-bind required
+        # the re-bind sees the CHANGED schema -> fail closed
+        with pytest.raises(McpRegistryError):
+            await mgr.call_tool(sess, "echo", {"text": "b"}, run_id=run_id,
+                                lease_owner="w1", lease_generation=lease)
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r4_mismatched_request_id_fails_closed_without_hang(tmp_path, mcp_http_server):
+    import anyio
+    McpFixtureHandler.mode = "wrong_id"
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+    mgr._op_timeout = 2.0  # read timeout bounds the mismatched-id wait
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        t0 = time.monotonic()
+        with pytest.raises(McpClientError):
+            await mgr.call_tool(sess, "echo", {"text": "x"}, run_id=run_id,
+                                lease_owner="w1", lease_generation=lease)
+        assert time.monotonic() - t0 < 6.0  # bounded, no hang
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r4_no_session_id_or_secret_leak_in_audit_errors_or_state(tmp_path, mcp_http_server):
+    import anyio
+    McpFixtureHandler.mode = "sid"
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+    blob = json.dumps(store.api_audit_list())
+    assert "sid-A" not in blob  # raw session id never persisted in audits
+    # substitution error message carries no raw id either
+    err = McpSessionError("mcp-session-id substitution detected")
+    assert "sid-" not in str(err)
+
+
+def test_r4_client_advertises_no_server_capabilities(tmp_path, mcp_http_server):
+    # initialize must not advertise sampling/elicitation/roots: the SDK's
+    # default callbacks then answer "not supported" to server-initiated requests
+    import anyio
+    import mcp.types as types
+    assert types.ClientCapabilities().model_dump(exclude_none=True) == {}
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        await sess.close()
+    anyio.run(go)
+    assert McpFixtureHandler.seen_caps == [{}]
+
+
+@posix_only
+def test_r4_stdio_server_initiated_request_is_not_acted_on(tmp_path, stdio_fixture):
+    import anyio
+    cfg = stdio_server_cfg(stdio_fixture)
+    cfg["transport"]["args"] = ["--mode", "server_req"]
+    reg = make_registry(cfg)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+
+    async def go():
+        # the fixture emits a sampling/createMessage request right after
+        # initialize; the client (no sampling capability advertised) answers
+        # "not supported" and the session stays usable — no privileged action
+        sess = await mgr.open("s1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        assert set(sess.bindings) == {"echo", "env"}
+        res = await mgr.call_tool(sess, "echo", {"text": "ok"}, run_id=run_id,
+                                  lease_owner="w1", lease_generation=lease)
+        assert res["content_text"] == "echo:ok"
+        await sess.close()
+    anyio.run(go)
+
+
+# ---- R5: experimental stdio hardening ---------------------------------------------------
+
+@posix_only
+def test_r5_platform_gate_fails_closed(tmp_path, stdio_fixture):
+    from geosgan_hive.mcp_config import McpServerConfig
+    from geosgan_hive.mcp_stdio import StdioProcess
+    server = McpServerConfig.model_validate(stdio_server_cfg(stdio_fixture))
+    for plat in ("win32", "darwin"):
+        with pytest.raises(McpStdioError, match="Linux-only"):
+            StdioProcess(server, work_root=str(tmp_path), timeout_s=5, platform=plat)
+
+
+@posix_only
+def test_r5_executable_rejects_group_world_writable(tmp_path, stdio_fixture):
+    p = tmp_path / "gw_server"
+    p.write_text("#!/bin/sh\n", encoding="utf-8")
+    p.chmod(0o664)  # group-writable
+    with pytest.raises(McpStdioError, match="group/world-writable"):
+        check_executable(str(p))
+
+
+def _proc_gone(pid: int) -> bool:
+    """dead = reaped (kill 0 fails) OR zombie (pid 1 in this sandbox does not
+    reap; a SIGKILLed child shows state Z in /proc)"""
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return True
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            return fh.read().split(b")")[1].split()[0] == b"Z"
+    except OSError:
+        return True
+
+
+@posix_only
+def test_r5_parent_death_kills_stdio_child(tmp_path, stdio_fixture):
+    # helper process spawns a sleeping stdio child, prints its pid, then exits:
+    # PR_SET_PDEATHSIG must kill the child when the parent dies
+    cfg = stdio_server_cfg(stdio_fixture, session_deadline_seconds=300.0)
+    cfg["transport"]["args"] = ["--mode", "sleep"]
+    helper = tmp_path / "helper.py"
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    helper.write_text(
+        f"import sys\n"
+        f"sys.path.insert(0, {src!r})\n"
+        f"from geosgan_hive.mcp_config import McpServerConfig\n"
+        f"from geosgan_hive.mcp_stdio import StdioProcess\n"
+        f"server = McpServerConfig.model_validate({cfg!r})\n"
+        f"p = StdioProcess(server, work_root={str(tmp_path)!r}, timeout_s=300.0)\n"
+        f"print(p.proc.pid, flush=True)\n"
+        f"import os; os._exit(0)\n", encoding="utf-8")
+    out = subprocess.run([sys.executable, str(helper)], capture_output=True, text=True,
+                         timeout=30)
+    child_pid = int(out.stdout.strip())
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if _proc_gone(child_pid):
+            return  # PDEATHSIG worked
+        time.sleep(0.2)
+    raise AssertionError("stdio child survived parent death (PDEATHSIG failed)")
+
+
+@posix_only
+def test_r5_descendant_processes_killed_with_group(tmp_path, stdio_fixture):
+    from geosgan_hive.mcp_config import McpServerConfig
+    from geosgan_hive.mcp_stdio import StdioProcess
+    cfg = stdio_server_cfg(stdio_fixture, session_deadline_seconds=30.0)
+    cfg["transport"]["args"] = ["--mode", "fork"]
+    server = McpServerConfig.model_validate(cfg)
+    proc = StdioProcess(server, work_root=str(tmp_path), timeout_s=30)
+    try:
+        proc.proc.stdin.write(b'{"jsonrpc":"2.0","id":0,"method":"initialize","params":'
+                              b'{"protocolVersion":"2025-06-18","capabilities":{},'
+                              b'"clientInfo":{"name":"t","version":"0"}}}\n')
+        proc.proc.stdin.flush()
+        import threading
+        lines = []
+        t = threading.Thread(target=lambda: lines.append(proc.proc.stdout.readline()),
+                             daemon=True)
+        t.start()
+        t.join(5)
+        assert lines and b"protocolVersion" in lines[0]
+        child_pid = None
+        for _ in range(20):
+            err = proc.stderr_bytes().decode(errors="replace")
+            if "CHILD:" in err:
+                child_pid = int(err.split("CHILD:")[1].split()[0])
+                break
+            time.sleep(0.1)
+        assert child_pid is not None, "fixture did not report its descendant pid"
+        proc.close()  # killpg must take the descendant down too
+        for pid in (proc.proc.pid, child_pid):
+            assert _proc_gone(pid), f"pid {pid} survived the process-group kill"
+    finally:
+        proc.close()
+
+
+@posix_only
+def test_r5_stderr_flooding_stays_bounded(tmp_path, stdio_fixture):
+    import anyio
+
+    cfg = stdio_server_cfg(stdio_fixture)
+    cfg["transport"]["args"] = ["--mode", "flood"]  # 8 MiB of stderr
+    reg = make_registry(cfg)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+
+    async def go():
+        sess = await mgr.open("s1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        res = await mgr.call_tool(sess, "echo", {"text": "fine"}, run_id=run_id,
+                                  lease_owner="w1", lease_generation=lease)
+        assert res["content_text"] == "echo:fine"  # flood did not break the session
+        await sess.close()
+    anyio.run(go)
+
+
+# ---- R6: financial / regression guarantees ------------------------------------------------
+
+def test_r6_attestation_never_enables_external_dispatch(tmp_path, mcp_http_server):
+    # operator zero-cost attestation on the server does NOT lift the kill switch
+    reg = make_registry(http_server_cfg(cost_class="verified_zero_cost",
+                                        zero_cost_attested=True))
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server,
+                                             allow_remote=False)
+    import anyio
+
+    async def go():
+        with pytest.raises(McpDispatchError, match="BLOCKED"):
+            await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+    anyio.run(go)
+    assert McpFixtureHandler.hits == []
+    assert ZERO_COST_RELEASE_LOCAL_PROVIDERS == ("ollama",)

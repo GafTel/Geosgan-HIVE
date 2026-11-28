@@ -51,9 +51,16 @@ from .tool_spec import args_sha256
 MCP_PROTOCOL_REVISION = "2025-06-18"
 #: M2 milestone kill switch: real external MCP dispatch stays blocked
 REMOTE_DISPATCH_ENABLED = False
-#: pinned optional-extra range (1.x security-maintenance line; see pyproject)
-SDK_MIN_VERSION = (1, 30)
-SDK_MAX_VERSION = (2, 0)
+#: EXACT pinned optional-extra version (R1): the tested SDK release only, no
+#: compatibility range. mcp==1.30.0 clears every published advisory on the
+#: package (verified against GitHub Advisory Database / OSV / NVD):
+#: CVE-2025-53366 (GHSA-3qhf-m339-9g5v, fixed 1.9.4, server-side),
+#: CVE-2025-66416 (GHSA-9h52-p55h-vw2f, fixed 1.23.0, server-side DNS rebinding),
+#: CVE-2026-115563 (GHSA-qx49-fqc8-xw99, fixed 1.30.0, OAuth cred leak — HIVE
+#: never attaches auth, but the pin clears it),
+#: CVE-2026-59951 (GHSA-84m7-p3x7-pcfv, fixed 1.30.0, server-side session
+#: accumulation). A range would silently accept untested/unpatched releases.
+SDK_PINNED_VERSION = "1.30.0"
 
 
 class McpClientError(HiveError):
@@ -78,7 +85,8 @@ def _pkg_version() -> str:
 
 
 def check_sdk() -> Any:
-    """Lazy-import the optional SDK and enforce the pinned range. The SDK's own
+    """Lazy-import the optional SDK and enforce the EXACT pinned version
+    (SDK_PINNED_VERSION, matching the pyproject extra). The SDK's own
     LATEST_PROTOCOL_VERSION constant is never used for negotiation."""
     try:
         mcp = importlib.import_module("mcp")
@@ -89,12 +97,10 @@ def check_sdk() -> Any:
         raise McpUnavailableError(
             "the optional 'mcp' SDK is not installed or not importable "
             "(pip install -e '.[mcp]'); MCP stays disabled") from exc
-    parts = tuple(int(p) for p in v.split(".")[:3] if p.isdigit()) or (0,)
-    parts = parts + (0,) * (3 - len(parts))
-    if not (SDK_MIN_VERSION <= parts < SDK_MAX_VERSION):
+    if v != SDK_PINNED_VERSION:
         raise McpUnavailableError(
-            f"mcp SDK version {v} is outside the pinned supported range "
-            f"{SDK_MIN_VERSION}..<{SDK_MAX_VERSION} — MCP stays disabled")
+            f"mcp SDK version {v} != exactly pinned {SDK_PINNED_VERSION} "
+            "(pyproject extra 'mcp==1.30.0') — MCP stays disabled")
     return mcp
 
 
@@ -156,6 +162,7 @@ class McpSessionManager:
                  lease_lookup: Callable[[str], Any] | None = None,
                  agent: str = "mcp-client",
                  allow_remote_dispatch: bool = REMOTE_DISPATCH_ENABLED,
+                 allow_experimental_stdio: bool = False,
                  environ: dict[str, str] | None = None,
                  work_root: str | None = None,
                  platform: str | None = None,
@@ -165,7 +172,13 @@ class McpSessionManager:
         self._provider_for_endpoint = provider_for_endpoint
         self._lease_lookup = lease_lookup
         self._agent = agent
+        # R2: test-only activation flags. Defaults keep production blocked; no
+        # production code path (config, CLI, tool_factory, agent input) ever
+        # constructs this manager with either flag set (regression-scanned).
+        # Even when set, remote dispatch is additionally restricted to
+        # authorized loopback fixtures (_check_loopback_fixture).
         self._allow_remote_dispatch = allow_remote_dispatch
+        self._allow_experimental_stdio = allow_experimental_stdio
         self._environ = environ
         self._work_root = work_root
         self._platform = platform
@@ -197,6 +210,22 @@ class McpSessionManager:
                 "mutation requires human approval, which is not auto-granted — "
                 "blocked in M2")
         return d
+
+    def _check_loopback_fixture(self, rule: Any) -> None:
+        """R2: even when the test-only `allow_remote_dispatch=True` override is
+        set, remote MCP may reach ONLY an authorized loopback fixture: literal
+        loopback host, plain http, and a transport built with allow_loopback
+        (which production config loading never sets). This prevents any test
+        activation path from reaching an arbitrary external destination."""
+        cfg = getattr(self._api_session.client, "config", None)
+        if (rule.scheme != "http"
+                or rule.host not in ("127.0.0.1", "::1")
+                or not getattr(cfg, "allow_loopback", False)):
+            raise McpDispatchError(
+                "fixture override allow_remote_dispatch=True permits ONLY "
+                "loopback test endpoints (http + 127.0.0.1/::1 + transport "
+                f"allow_loopback); endpoint {rule.host!r} scheme {rule.scheme!r} "
+                "is not an authorized loopback fixture — fail closed")
 
     # ---- session lifecycle ----
 
@@ -273,6 +302,7 @@ class McpSessionManager:
         rule = self._api_session.client.rule_for(t.endpoint_id)
         if rule is None:
             raise McpDispatchError(f"endpoint {t.endpoint_id!r} is not allowlisted")
+        self._check_loopback_fixture(rule)
         port = rule.default_port()
         url = f"{rule.scheme}://{rule.host}:{port}{t.url_path}"
         state = McpSessionState(
@@ -322,6 +352,14 @@ class McpSessionManager:
     async def _open_stdio(self, server_id: str, entry: Any, server: McpServerConfig, *,
                           run_id: str | None, lease_owner: str | None,
                           lease_generation: int | None) -> McpSession:
+        # R2: experimental stdio is a test-only activation path; production
+        # stdio stays blocked unless the explicit fixture flag is set (and the
+        # stdio_transport entry point itself requires experimental=True)
+        if not self._allow_experimental_stdio:
+            raise McpDispatchError(
+                "experimental stdio MCP is not enabled (allow_experimental_stdio "
+                "is a test-fixture-only flag; production stdio activation stays "
+                "BLOCKED) — fail closed")
         from mcp.client.session import ClientSession
 
         from .mcp_stdio import stdio_transport
@@ -335,7 +373,8 @@ class McpSessionManager:
         cancel = threading.Event()
         cm = stdio_transport(server, work_root=self._work_root,
                              timeout_s=server.session_deadline_seconds,
-                             environ=self._environ, platform=self._platform)
+                             environ=self._environ, platform=self._platform,
+                             experimental=self._allow_experimental_stdio)
         sess = McpSession(server_id=server_id, server=server, state=state,
                           session=None, bindings={}, protocol_revision="",
                           _cm=cm, _cancel=cancel)
@@ -360,8 +399,11 @@ class McpSessionManager:
         async def handler(message: Any) -> None:
             # server-initiated requests keep the SDK default "not supported"
             # answers (sampling/elicitation/roots never advertised); capability
-            # change notifications invalidate the bindings (re-bind, fail closed)
-            if isinstance(message, types.ToolListChangedNotification):
+            # change notifications invalidate the bindings (re-bind, fail closed).
+            # R4 fix: the SDK delivers the ServerNotification WRAPPER — unwrap
+            # .root before the isinstance check (previously never matched).
+            root = getattr(message, "root", message)
+            if isinstance(root, types.ToolListChangedNotification):
                 sess.stale = True
 
         return handler

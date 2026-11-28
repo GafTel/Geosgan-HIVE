@@ -307,23 +307,46 @@ class _LimitedRaw(io.RawIOBase):
         view: memoryview = memoryview(b)
         if len(view) > remaining_wire:
             view = view[:remaining_wire]
-        timeout = min(self._limits.read_timeout_seconds, max(0.05, self._deadline - now))
-        try:
-            self._sock.settimeout(timeout)
-            n = self._sock.recv_into(view)
-        except TimeoutError as exc:
-            if self._clock() >= self._deadline:
+        read_deadline = now + min(self._limits.read_timeout_seconds,
+                                  max(0.05, self._deadline - now))
+        # R3 (M2 residual audit): when a cancel event is attached, poll recv in
+        # short slices so cancellation is honored within ~50 ms even while
+        # blocked in a read of a slow/stalled response — previously the cancel
+        # flag was only checked at the START of each read and a blocked recv
+        # could ignore it for up to read_timeout_seconds. Without a cancel
+        # event the behavior is a single long read, as before.
+        poll = 0.05 if self._cancel is not None else None
+        while True:
+            if self._cancel is not None and self._cancel.is_set():
+                raise TransportCancelledError("request cancelled")
+            now = self._clock()
+            if now >= self._deadline:
                 raise TransportDeadlineExceededError(
-                    "total request deadline exceeded") from exc
-            raise TransportDeadlineExceededError(
-                f"read timeout within total deadline: {exc}") from exc
-        except OSError as exc:
-            # e.g. the peer vanished mid-response; surface a typed transport error
-            raise TransportError(f"connection error during bounded read: {exc}") from exc
-        self._state["wire"] += n
-        if self._state["wire"] > self._limits.max_wire_bytes:
-            raise ResponseLimitExceededError("wire response byte limit exceeded")
-        return n
+                    "total request deadline exceeded (slow stream or stall)")
+            slice_timeout = min(self._limits.read_timeout_seconds,
+                                max(0.05, self._deadline - now))
+            if poll is not None:
+                slice_timeout = min(slice_timeout, poll)
+            try:
+                self._sock.settimeout(slice_timeout)
+                n = self._sock.recv_into(view)
+            except TimeoutError as exc:
+                if self._cancel is not None and self._cancel.is_set():
+                    raise TransportCancelledError("request cancelled") from exc
+                if self._clock() >= self._deadline:
+                    raise TransportDeadlineExceededError(
+                        "total request deadline exceeded") from exc
+                if self._clock() >= read_deadline:
+                    raise TransportDeadlineExceededError(
+                        f"read timeout within total deadline: {exc}") from exc
+                continue  # keep polling in bounded slices
+            except OSError as exc:
+                # e.g. the peer vanished mid-response; surface a typed transport error
+                raise TransportError(f"connection error during bounded read: {exc}") from exc
+            self._state["wire"] += n
+            if self._state["wire"] > self._limits.max_wire_bytes:
+                raise ResponseLimitExceededError("wire response byte limit exceeded")
+            return n
 
 
 class _HeaderCapRaw(io.RawIOBase):

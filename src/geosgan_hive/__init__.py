@@ -169,6 +169,7 @@ from .mcp_args import (
 from .mcp_client import (
     MCP_PROTOCOL_REVISION,
     REMOTE_DISPATCH_ENABLED,
+    SDK_PINNED_VERSION,
     McpClientError,
     McpDispatchError,
     McpProtocolError,
@@ -428,6 +429,7 @@ __all__ = [
     "validate_input_schema",
     "MCP_PROTOCOL_REVISION",
     "REMOTE_DISPATCH_ENABLED",
+    "SDK_PINNED_VERSION",
     "McpArgsError",
     "McpClientError",
     "McpDispatchError",

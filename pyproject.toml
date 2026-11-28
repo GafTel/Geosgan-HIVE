@@ -33,15 +33,19 @@ docs = [
 ]
 # v0.9.0 M2 (MCP & API Engine): official MCP Python SDK as an OPTIONAL extra,
 # lazy-loaded only by the MCP client modules; core installs/imports without it.
-# Pin rationale (verified against the GitHub/PyPI advisory database): the 1.x
-# line is in security maintenance; >=1.30 clears GHSA-qx49-fqc8-xw99
-# (CVE-2026-115563, OAuth credential leak) and GHSA-84m7-p3x7-pcfv
-# (CVE-2026-59951, unbounded session accumulation); <2 keeps the
-# initialize-handshake protocol family. HIVE pins the negotiated protocol
-# revision to 2025-06-18 itself (the SDK's LATEST constant is NOT used).
+# EXACT pin (R1 residual audit): only the tested release 1.30.0 is accepted —
+# the runtime check (mcp_client.check_sdk) requires this exact version too.
+# Advisory verification (GitHub Advisory Database / OSV / NVD, R1): 1.30.0
+# clears CVE-2025-53366 (GHSA-3qhf-m339-9g5v, fixed 1.9.4, FastMCP server DoS),
+# CVE-2025-66416 (GHSA-9h52-p55h-vw2f, fixed 1.23.0, server-side DNS rebinding),
+# CVE-2026-115563 (GHSA-qx49-fqc8-xw99, fixed 1.30.0, OAuth client credential
+# leak — HIVE never attaches an auth flow, but the pin clears it) and
+# CVE-2026-59951 (GHSA-84m7-p3x7-pcfv, fixed 1.30.0, server-side unbounded
+# session accumulation). HIVE pins the negotiated protocol revision to
+# 2025-06-18 itself (the SDK's LATEST constant is NOT used).
 # License: MIT. Client-only usage: no OAuth flows, no server components.
 mcp = [
-    "mcp>=1.30,<2",
+    "mcp==1.30.0",
 ]
 
 [project.scripts]

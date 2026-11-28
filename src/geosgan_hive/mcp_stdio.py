@@ -25,11 +25,14 @@ network sandbox.
 
 Env: sanitized minimal dict + only the allowlisted env_ref NAMES resolved from
 the parent environment (values never stored in config; nothing else inherited).
-stderr is drained to a bounded file (never blocks, never parsed). stdio framing
+stderr is drained through a pipe into a bounded in-memory buffer (the drain
+never stops, so flooding cannot block the child; nothing beyond the cap is
+kept; never parsed). stdio framing
 is newline-delimited JSON-RPC with a hard per-line cap and bounded pending
 messages.
 
-Non-POSIX (Windows): FAIL CLOSED (no Job Objects yet — documented future path).
+Non-Linux: FAIL CLOSED (PR_SET_PDEATHSIG is Linux-specific; Windows Job
+Objects are a documented future path; no insecure fallback on any platform).
 """
 
 from __future__ import annotations
@@ -135,11 +138,16 @@ class StdioProcess:
     def __init__(self, server: McpServerConfig, *, work_root: str | None,
                  timeout_s: float, environ: dict[str, str] | None = None,
                  platform: str | None = None) -> None:
-        if (platform or os.name) != "posix":
+        # R5: LINUX-only — PR_SET_PDEATHSIG is a Linux-specific prctl; rlimits
+        # and process groups are relied on for cleanup. Fail closed everywhere
+        # else (Windows Job Objects are a documented future path, no insecure
+        # fallback; other POSIX systems lack the pdeathsig guarantee).
+        plat = platform or sys.platform
+        if os.name != "posix" or plat != "linux":
             raise McpStdioError(
-                "MCP stdio isolation is POSIX-only (rlimits + process groups); "
-                "fails closed on this platform — Windows Job Objects are a documented "
-                "future path, no insecure fallback")
+                f"MCP stdio isolation is Linux-only (rlimits + PR_SET_PDEATHSIG + "
+                f"process groups); fails closed on platform {plat!r} — no insecure "
+                "fallback")
         t = server.transport
         assert t.kind == "stdio"
         check_executable(t.executable)
@@ -151,24 +159,48 @@ class StdioProcess:
         except OSError:
             pass
         self.job_dir = job_dir
-        err_path = os.path.join(job_dir, "stderr.log")
-        self._err_fh = open(err_path, "wb")
+        # NOTE: no RLIMIT_NPROC — it is a per-UID limit that also counts the
+        # (threaded) parent's threads and breaks legitimate forks; descendant
+        # control is via the process group + PR_SET_PDEATHSIG instead (same
+        # choice as the W1 parser worker).
         rlimits = [
             ["RLIMIT_AS", 512 << 20, 512 << 20],
             ["RLIMIT_CPU", max(int(timeout_s), 1), max(int(timeout_s) + 1, 2)],
             ["RLIMIT_FSIZE", 32 << 20, 32 << 20],
             ["RLIMIT_CORE", 0, 0],
-            ["RLIMIT_NPROC", 64, 64],
         ]
         argv = [sys.executable, "-I", "-S", "-c", _MCP_STDIO_BOOTSTRAP,
                 json.dumps({"rlimits": rlimits}), t.executable, *t.args]
         env = sanitized_env(job_dir, list(t.env_refs), environ)
         self.proc = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err_fh,
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, cwd=job_dir, shell=False, start_new_session=True)
+        # stderr is drained through a pipe into a BOUNDED in-memory buffer (the
+        # drain never stops, so a flooding child cannot block on a full pipe;
+        # nothing beyond the cap is ever kept on disk or in memory)
+        self._err_buf = bytearray()
+        self._err_lock = threading.Lock()
+        self._err_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._err_thread.start()
         self._deadline = time.monotonic() + self.timeout_s
         self._watchdog = threading.Thread(target=self._watch, daemon=True)
         self._watchdog.start()
+
+    def _drain_stderr(self) -> None:
+        try:
+            assert self.proc.stderr is not None
+            while True:
+                # read1 (not read): return whatever is available immediately, so
+                # the drain thread never blocks on a partially filled buffer
+                chunk = self.proc.stderr.read1(65_536)
+                if not chunk:
+                    return
+                with self._err_lock:
+                    room = MAX_STDIO_STDERR_BYTES - len(self._err_buf)
+                    if room > 0:
+                        self._err_buf.extend(chunk[:room])
+        except OSError:
+            pass
 
     def _watch(self) -> None:
         # parent-side watchdog: wall-clock deadline + fast exit when the child
@@ -198,22 +230,19 @@ class StdioProcess:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        for stream in (self.proc.stdin, self.proc.stdout):
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             try:
                 if stream is not None:
                     stream.close()
             except OSError:
                 pass
-        self._err_fh.close()
+        self._err_thread.join(timeout=2)
         shutil.rmtree(self.job_dir, ignore_errors=True)
 
     def stderr_bytes(self) -> bytes:
-        """Bounded stderr snapshot (for diagnostics; never parsed)."""
-        try:
-            with open(os.path.join(self.job_dir, "stderr.log"), "rb") as fh:
-                return fh.read(MAX_STDIO_STDERR_BYTES + 1)[:MAX_STDIO_STDERR_BYTES]
-        except OSError:
-            return b""
+        """Bounded stderr snapshot (for diagnostics; never parsed, never persisted)."""
+        with self._err_lock:
+            return bytes(self._err_buf[:MAX_STDIO_STDERR_BYTES])
 
 
 def read_bounded_line(read1) -> bytes | None:
@@ -238,12 +267,18 @@ def read_bounded_line(read1) -> bytes | None:
 async def stdio_transport(server: McpServerConfig, *, work_root: str | None = None,
                           timeout_s: float = STDIO_OP_TIMEOUT_DEFAULT,
                           environ: dict[str, str] | None = None,
-                          platform: str | None = None):
+                          platform: str | None = None,
+                          experimental: bool = False):
     """Async context manager yielding (read_stream, write_stream, get_session_id)
     — the same shape the SDK's stdio_client/streamablehttp_client yield — fed
     from an isolated StdioProcess. Newline-delimited JSON-RPC framing with a
     hard per-line cap and bounded pending messages; malformed frames are
-    reported as stream errors, never executed."""
+    reported as stream errors, never executed. `experimental` must be set
+    explicitly: production stdio activation is BLOCKED (R2 fixture boundary)."""
+    if not experimental:
+        raise McpStdioError(
+            "stdio transport is experimental and requires experimental=True "
+            "(test-fixture-only activation); production stdio stays blocked")
     import anyio
     from mcp.shared.message import SessionMessage  # lazy: optional mcp extra
 
