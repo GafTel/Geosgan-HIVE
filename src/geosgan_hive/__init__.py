@@ -221,6 +221,12 @@ from .mcp_stdio import (
     check_executable,
     stdio_transport,
 )
+from .mcp_tools import (
+    MCP_TOOL_CATEGORY,
+    UNTRUSTED_MCP_OUTPUT,
+    McpToolAdapter,
+    register_mcp_tools,
+)
 from .mcp_transport import (
     HiveMcpHttpTransport,
     McpSessionState,
@@ -445,6 +451,10 @@ __all__ = [
     "check_executable",
     "check_sdk",
     "hive_httpx_client",
+    "MCP_TOOL_CATEGORY",
+    "UNTRUSTED_MCP_OUTPUT",
+    "McpToolAdapter",
+    "register_mcp_tools",
     "stdio_transport",
     "validate_tool_args",
     "RoutingMode",

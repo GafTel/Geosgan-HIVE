@@ -115,6 +115,7 @@ class McpSession:
     bindings: dict[str, ToolCapability]
     protocol_revision: str
     stale: bool = False             # tools/list_changed seen -> re-bind required
+    _rebind_lock: Any = None        # anyio.Lock serializing stale re-binds (M3 A)
     _cm: Any = None                 # transport CM (streamable_http_client / stdio_transport)
     _session_cm: Any = None         # SDK ClientSession CM (starts the receive loop)
     _client: Any = None             # httpx client (remote)
@@ -446,15 +447,23 @@ class McpSessionManager:
         self._check_lease(run_id or sess.state.run_id, lease_owner, lease_generation)
         self._tool_decision(sess.server_id, tool_name)
         if sess.stale:
-            tools_result = await self._sdk_call(sess, sess.session.list_tools())
-            reported = [t.model_dump(by_alias=True, mode="json", exclude_none=True)
-                        for t in tools_result.tools]
-            bindings = self._registry.bind_capabilities(sess.server_id, reported)
-            sess.bindings = {b.tool_name: b for b in bindings}
-            sess.stale = False
-            binding = sess.bindings.get(tool_name)
-            if binding is None:
-                raise McpProtocolError("capability changed: tool no longer present")
+            # M3 A: serialize re-binds so concurrent dispatches cannot interleave
+            # discovery/authorization/rebind and observe half-updated bindings
+            import anyio
+
+            if sess._rebind_lock is None:
+                sess._rebind_lock = anyio.Lock()
+            async with sess._rebind_lock:
+                if sess.stale:  # re-check under the lock
+                    tools_result = await self._sdk_call(sess, sess.session.list_tools())
+                    reported = [t.model_dump(by_alias=True, mode="json", exclude_none=True)
+                                for t in tools_result.tools]
+                    bindings = self._registry.bind_capabilities(sess.server_id, reported)
+                    sess.bindings = {b.tool_name: b for b in bindings}
+                    sess.stale = False
+                binding = sess.bindings.get(tool_name)
+                if binding is None:
+                    raise McpProtocolError("capability changed: tool no longer present")
         # actual arguments validated against the operator-authorized schema
         validated = validate_tool_args(binding.input_schema, args)
         result = await self._sdk_call(sess, sess.session.call_tool(tool_name, validated))

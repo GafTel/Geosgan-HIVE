@@ -79,7 +79,7 @@ ECHO_TOOL = {"name": "echo",
 class McpFixtureHandler(BaseHTTPRequestHandler):
     mode = "ok"            # ok | badversion | extra_tool | drift | sid | sid_switch |
                            # malformed | sse | huge | outref | slow | wrong_id |
-                           # list_changed
+                           # list_changed | trickle
     negotiated_version = MCP_PROTOCOL_REVISION
     tools = [ECHO_TOOL]
     hits: list[dict] = []
@@ -112,6 +112,20 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_trickle(self, status, body: bytes, ctype="application/json", gap=0.4):
+        # M3 residual: body arrives in two chunks with a gap in between, so the
+        # client's _LimitedRaw must reassemble across partial reads
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        half = max(1, len(body) // 2)
+        self.wfile.write(body[:half])
+        self.wfile.flush()
+        time.sleep(gap)
+        self.wfile.write(body[half:])
+        self.wfile.flush()
 
     def do_DELETE(self):
         McpFixtureHandler.hits.append({"method": "DELETE"})
@@ -193,8 +207,11 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
                                + b"\n\nevent: message\ndata: " + resp + b"\n\n",
                                ctype="text/event-stream")
                     return
-            self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid,
-                                        "result": result}).encode())
+            resp = json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}).encode()
+            if mode == "trickle":
+                self._send_trickle(200, resp)
+                return
+            self._send(200, resp)
             return
         self._send(200, json.dumps({"jsonrpc": "2.0", "id": mid,
                                     "error": {"code": -32601, "message": "nf"}}).encode())
@@ -251,6 +268,18 @@ for line in sys.stdin:
                 time.sleep(300)  # descendant that must die with the group
                 os._exit(0)
             sys.stderr.write("CHILD:%d\\n" % pid)
+            sys.stderr.flush()
+        if mode == "fork_spam":
+            # M3 residual: RLIMIT_NPROC was dropped in R5, so verify the
+            # process-group kill still reaps a LARGE descendant set
+            pids = []
+            for _ in range(10):
+                pid = os.fork()
+                if pid == 0:
+                    time.sleep(300)
+                    os._exit(0)
+                pids.append(pid)
+            sys.stderr.write("CHILDREN:%s\\n" % ",".join(map(str, pids)))
             sys.stderr.flush()
     elif method == "notifications/initialized":
         continue  # spec: the server MUST NOT respond to notifications
@@ -920,6 +949,109 @@ def test_r3_cancellation_during_active_sync_request(tmp_path, mcp_http_server):
         await sess.close()
     anyio.run(go)
     McpFixtureHandler.mode = "ok"
+    # M3 residual: cancellation of the async MCP caller reached the physical
+    # HTTP worker (elapsed << the 5s server sleep above) AND accounting stayed
+    # valid: the cancelled request is audited exactly once as "error" with a
+    # typed reason, never as "ok", and never silently retried (no uncertain
+    # effect is replayed; the durable reservation stays consumed)
+    audits = store.api_audit_list()
+    errs = [a for a in audits if a["outcome"] == "error"]
+    assert len(errs) == 1, f"expected exactly one error audit row, got {len(errs)}"
+    assert "TransportCancelled" in (errs[0].get("policy_decision") or "")
+    assert errs[0]["duration_ms"] < 4000
+    assert not any(a["outcome"] == "ok" and a["duration_ms"] >= 4500 for a in audits), \
+        "the slow request must never be reported as a successful dispatch"
+    assert sum(1 for a in audits if a["outcome"] == "ok") >= 3  # init/notif/list/DELETE
+
+
+def test_r3_trickle_partial_reads_reassembled(tmp_path, mcp_http_server):
+    import anyio
+
+    McpFixtureHandler.mode = "trickle"  # response body in 2 chunks, 0.4s gap
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+
+    async def go():
+        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        res = await mgr.call_tool(sess, "echo", {"text": "trickle-payload"},
+                                  run_id=run_id, lease_owner="w1",
+                                  lease_generation=lease)
+        assert res["ok"]
+        # full reassembly across partial reads (the R3 cancel-poll path in
+        # _LimitedRaw.readinto must not drop the second chunk)
+        assert res["content_text"] == "echo:trickle-payload"
+        await sess.close()
+    anyio.run(go)
+    McpFixtureHandler.mode = "ok"
+
+
+def test_r3_limited_raw_trickle_cap_and_cancel_poll():
+    # M3 residual: exercise _LimitedRaw directly on a socketpair (deterministic):
+    # (a) a trickled body (2 chunks with a gap) is fully reassembled and the
+    #     cumulative wire counter sees EVERY chunk;
+    # (b) the wire cap is enforced on the CUMULATIVE count across reads, so a
+    #     trickling peer cannot exceed max_wire_bytes chunk-by-chunk;
+    # (c) with a cancel event attached, a blocked recv honors cancellation
+    #     within ~50 ms (the R3 poll loop), not up to read_timeout_seconds.
+    import io
+    import socket
+
+    from geosgan_hive.errors import ResponseLimitExceededError, TransportCancelledError
+    from geosgan_hive.http_client import HttpLimits, _LimitedRaw
+    limits = HttpLimits(max_wire_bytes=100_000, read_timeout_seconds=5.0,
+                        total_deadline_seconds=30.0, max_retries=0)
+    a, b = socket.socketpair()
+    try:
+        cancel = threading.Event()
+        state: dict = {"wire": 0}
+        raw = _LimitedRaw(b, limits=limits, deadline=time.monotonic() + 30.0,
+                          clock=time.monotonic, cancel=cancel, state=state)
+        reader = io.BufferedReader(raw, buffer_size=8192)
+        payload = b"x" * 5000
+
+        def trickle():
+            a.sendall(payload[:2000])
+            time.sleep(0.3)  # gap: forces partial reads on the client
+            a.sendall(payload[2000:])
+        t = threading.Thread(target=trickle)
+        t.start()
+        got = reader.read(len(payload))
+        t.join(5)
+        assert got == payload, "trickled body not fully reassembled"
+        assert state["wire"] == len(payload), \
+            f"cumulative wire count wrong: {state['wire']} != {len(payload)}"
+
+        # (b) cumulative cap: prior reads already consumed 40 of 50 bytes
+        a.sendall(b"z" * 100)
+        raw2 = _LimitedRaw(b, limits=HttpLimits(max_wire_bytes=50, max_retries=0),
+                           deadline=time.monotonic() + 30.0, clock=time.monotonic,
+                           cancel=None, state={"wire": 40})
+        buf = bytearray(100)
+        n = raw2.readinto(buf)
+        assert n == 10, f"read must be clamped to the remaining cap, got {n}"
+        with pytest.raises(ResponseLimitExceededError):
+            raw2.readinto(buf)  # cumulative wire cap hit across reads
+
+        # (c) cancel while blocked in recv: honored in ~50 ms, not 5 s
+        # (fresh socketpair: nothing will arrive, so recv actually blocks)
+        a3, b3 = socket.socketpair()
+        try:
+            cancel3 = threading.Event()
+            raw3 = _LimitedRaw(b3, limits=limits, deadline=time.monotonic() + 30.0,
+                               clock=time.monotonic, cancel=cancel3, state={"wire": 0})
+            threading.Timer(0.2, cancel3.set).start()
+            t0 = time.monotonic()
+            with pytest.raises(TransportCancelledError):
+                raw3.readinto(bytearray(100))
+            elapsed = time.monotonic() - t0
+            assert elapsed < 2.0, \
+                f"cancel not honored promptly while blocked ({elapsed:.2f}s)"
+        finally:
+            a3.close()
+            b3.close()
+    finally:
+        a.close()
+        b.close()
 
 
 def test_r3_every_physical_request_incl_reconnects_and_delete_is_reserved(tmp_path,
@@ -1199,6 +1331,50 @@ def test_r5_descendant_processes_killed_with_group(tmp_path, stdio_fixture):
         assert child_pid is not None, "fixture did not report its descendant pid"
         proc.close()  # killpg must take the descendant down too
         for pid in (proc.proc.pid, child_pid):
+            assert _proc_gone(pid), f"pid {pid} survived the process-group kill"
+    finally:
+        proc.close()
+
+
+@posix_only
+def test_r5_fork_spam_all_descendants_killed_with_group(tmp_path, stdio_fixture):
+    # with RLIMIT_NPROC removed (R5), a forking fixture must still leave NO
+    # descendants behind after close(): group-kill covers the whole tree
+    from geosgan_hive.mcp_config import McpServerConfig
+    from geosgan_hive.mcp_stdio import StdioProcess
+    cfg = stdio_server_cfg(stdio_fixture, session_deadline_seconds=30.0)
+    cfg["transport"]["args"] = ["--mode", "fork_spam"]
+    server = McpServerConfig.model_validate(cfg)
+    proc = StdioProcess(server, work_root=str(tmp_path), timeout_s=30)
+    try:
+        proc.proc.stdin.write(b'{"jsonrpc":"2.0","id":0,"method":"initialize","params":'
+                              b'{"protocolVersion":"2025-06-18","capabilities":{},'
+                              b'"clientInfo":{"name":"t","version":"0"}}}\n')
+        proc.proc.stdin.flush()
+        import threading
+        lines = []
+        t = threading.Thread(target=lambda: lines.append(proc.proc.stdout.readline()),
+                             daemon=True)
+        t.start()
+        t.join(5)
+        assert lines and b"protocolVersion" in lines[0]
+        child_pids = None
+        for _ in range(30):
+            err = proc.stderr_bytes().decode(errors="replace")
+            if "CHILDREN:" in err:
+                child_pids = [int(x) for x in
+                              err.split("CHILDREN:")[1].split()[0].split(",")]
+                break
+            time.sleep(0.1)
+        assert child_pids and len(child_pids) == 10, \
+            "fixture did not report its 10 descendants"
+        assert all(not _proc_gone(p) for p in child_pids), \
+            "descendants should be alive before close()"
+        proc.close()  # killpg must take ALL descendants down
+        deadline = time.time() + 5.0
+        for pid in (proc.proc.pid, *child_pids):
+            while not _proc_gone(pid) and time.time() < deadline:
+                time.sleep(0.05)  # SIGKILL delivery/reaping may lag under load
             assert _proc_gone(pid), f"pid {pid} survived the process-group kill"
     finally:
         proc.close()
