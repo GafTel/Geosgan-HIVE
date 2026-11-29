@@ -72,12 +72,16 @@ def _fixture_tools(*names):
 
 
 def make_env(tmp_path, port, server_over=None, per_run_requests=50, limit_over=None,
-             with_native=False):
+             with_native=False, approval_expiry=600.0, with_verifier=True):
     """Registry + fixture-flagged manager + ToolGateway wired to a durable store."""
     reg = make_registry(http_server_cfg(**(server_over or {})))
     mgr, store, run_id, lease = make_manager(tmp_path, reg, port=port,
                                              per_run_requests=per_run_requests,
                                              limit_over=limit_over)
+    if with_verifier:
+        # M4: wire the durable-approval verifier into the manager
+        from geosgan_hive import make_mcp_approval_verifier
+        mgr._approval_verifier = make_mcp_approval_verifier(store)
     catalog = ToolCatalog()
     if with_native:
         t = CalculatorTool()
@@ -92,7 +96,8 @@ def make_env(tmp_path, port, server_over=None, per_run_requests=50, limit_over=N
             "researcher": (True, registered + (["calculator"] if with_native else [])),
             "intern": (True, []),
         })
-    gw = ToolGateway(catalog, policy, store=store, approval_manager=ApprovalManager(store),
+    gw = ToolGateway(catalog, policy, store=store,
+                     approval_manager=ApprovalManager(store, expiry_seconds=approval_expiry),
                      strict=True)
     rc = RunContext(run_id, CollaborationPolicy(), lease_owner="w1", lease_generation=lease)
 
@@ -116,8 +121,11 @@ def test_m3_registration_namespace_and_skips(tmp_path, mcp_http_server):
                        {"name": "mutate", "side_effect": "local_mutation",
                         "requires_approval": True},
                    ]})
-    assert env.registered == ["mcp_t1__echo"]
-    assert sorted(env.skipped) == ["mcp_t1__mutate", "mcp_t1__wipe"]
+    # M4: approval-required (mutating) tools are now REGISTERED with
+    # requires_approval=True (durable approval lifecycle); only DENIED tools
+    # (forbidden) are skipped
+    assert env.registered == ["mcp_t1__echo", "mcp_t1__mutate"]
+    assert env.skipped == ["mcp_t1__wipe"]
     assert not any(n.startswith("mcp_") and n not in env.registered
                    for n in env.catalog.names())
     spec = env.catalog.get("mcp_t1__echo").spec
@@ -125,6 +133,9 @@ def test_m3_registration_namespace_and_skips(tmp_path, mcp_http_server):
     assert spec.side_effect is SideEffect.READ_ONLY
     assert spec.approval_required is False
     assert len(spec.version) == 64  # binding digest as tool version
+    mut = env.catalog.get("mcp_t1__mutate").spec
+    assert mut.approval_required is True
+    assert mut.side_effect is SideEffect.LOCAL_MUTATION
     # server description never propagated (untrusted); operator text only
     assert "fixture tool" not in spec.description
 
@@ -255,18 +266,48 @@ def test_m3_unknown_and_forbidden_tools_denied(tmp_path, mcp_http_server):
     assert not res2.ok and "unknown tool" in res2.error
 
 
-def test_m3_approval_required_stays_blocked_no_approval_created(tmp_path, mcp_http_server):
+def test_m3_approval_required_suspended_without_dispatch_until_decided(
+        tmp_path, mcp_http_server):
+    # M4: a mutating MCP tool registers with requires_approval=True; calling it
+    # creates a PENDING approval and SUSPENDS without any dispatch; the operator
+    # denial rejects the call — no dispatch, no ledger row, approval not consumed.
+    import threading
+    import time
+
     _fixture_tools("mutate")
-    env = make_env(tmp_path, mcp_http_server,
+    env = make_env(tmp_path, mcp_http_server, approval_expiry=600.0,
                    server_over={"tools": [
                        {"name": "echo", "side_effect": "read_only"},
                        {"name": "mutate", "side_effect": "local_mutation"},
                    ]})
-    assert env.skipped == ["mcp_t1__mutate"]
-    res = env.call("researcher", "mcp_t1__mutate", {})
-    assert not res.ok and "unknown tool" in res.error  # not registered in M3
-    # no approval was ever created (durable approval lifecycle is a later milestone)
-    assert env.store.list_approvals(status="pending") == []
+    assert "mcp_t1__mutate" in env.registered and env.skipped == []
+    hits_before = len(McpFixtureHandler.hits)
+    box: dict = {}
+    t = threading.Thread(
+        target=lambda: box.setdefault("res", env.call("researcher", "mcp_t1__mutate",
+                                                      {"x": 1})),
+        daemon=True)
+    t.start()
+    pending = []
+    for _ in range(100):
+        pending = env.store.list_approvals(status="pending")
+        if pending:
+            break
+        time.sleep(0.05)
+    assert pending and pending[0]["tool"] == "mcp_t1__mutate"
+    # suspended: the adapter opens a session only at dispatch, so the fixture
+    # saw NO new request while waiting for the operator
+    assert len(McpFixtureHandler.hits) == hits_before
+    env.gw.approval_manager.decide(pending[0]["approval_id"], approve=False,
+                                   operator="cli:alice")
+    t.join(10)
+    assert not t.is_alive()
+    res = box["res"]
+    assert not res.ok and res.status == "rejected"
+    assert len(McpFixtureHandler.hits) == hits_before  # still no dispatch
+    assert env.store.ledger_list(run_id=env.run_id) == []  # no ledger row
+    row = env.store.get_approval(pending[0]["approval_id"])
+    assert row["status"] == "denied"  # decided, never consumed
 
 
 def test_m3_invalid_args_rejected_without_secret_leak(tmp_path, mcp_http_server):

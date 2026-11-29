@@ -74,8 +74,12 @@ def validate_tool_args(schema: Any, args: Any, *,
         validator = jsonschema.Draft202012Validator(schema)  # no format checkers, no refs
         validator.validate(args)
     except jsonschema.ValidationError as exc:
-        raise McpArgsError(f"arguments do not match the authorized schema: "
-                           f"{exc.message[:200]} (at {list(exc.absolute_path)})") from exc
+        # M4 A: jsonschema's exc.message QUOTES THE OFFENDING VALUE (e.g.
+        # "'sk-...' is too short") and absolute_path carries argument KEYS —
+        # never propagate either: only the failing validator keyword is safe.
+        raise McpArgsError(
+            f"arguments do not match the authorized schema (validator: {exc.validator!r})"
+        ) from exc
     except jsonschema.SchemaError as exc:
         raise McpSchemaError(f"invalid authorized schema: {exc}") from exc
     return args

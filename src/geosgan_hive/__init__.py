@@ -225,6 +225,7 @@ from .mcp_tools import (
     MCP_TOOL_CATEGORY,
     UNTRUSTED_MCP_OUTPUT,
     McpToolAdapter,
+    make_mcp_approval_verifier,
     register_mcp_tools,
 )
 from .mcp_transport import (
@@ -454,6 +455,7 @@ __all__ = [
     "MCP_TOOL_CATEGORY",
     "UNTRUSTED_MCP_OUTPUT",
     "McpToolAdapter",
+    "make_mcp_approval_verifier",
     "register_mcp_tools",
     "stdio_transport",
     "validate_tool_args",

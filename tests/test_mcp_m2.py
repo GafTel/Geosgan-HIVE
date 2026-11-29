@@ -87,6 +87,7 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
     seen_caps: list = []
     sid_count = 0
     lc_calls = 0
+    tool_calls = 0
 
     def log_message(self, *a):  # silence
         pass
@@ -183,8 +184,11 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
                 self._send(200, body_out)
             return
         if method == "tools/call":
+            McpFixtureHandler.tool_calls += 1  # M4: exactly-once dispatch assertions
             if mode == "slow":
                 time.sleep(5)  # slow/incomplete response for deadline/cancel tests
+            if mode == "slow_short":
+                time.sleep(1.2)  # M4: short slow response for lock-serialization test
             args = (msg.get("params") or {}).get("arguments") or {}
             result = {"content": [{"type": "text",
                                    "text": f"echo:{args.get('text', '')}"}],
@@ -224,6 +228,7 @@ def mcp_http_server():
     McpFixtureHandler.seen_caps = []
     McpFixtureHandler.sid_count = 0
     McpFixtureHandler.lc_calls = 0
+    McpFixtureHandler.tool_calls = 0
     McpFixtureHandler.mode = "ok"
     McpFixtureHandler.negotiated_version = MCP_PROTOCOL_REVISION
     McpFixtureHandler.tools = [ECHO_TOOL]

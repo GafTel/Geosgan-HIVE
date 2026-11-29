@@ -13,12 +13,14 @@ Rules enforced here (M3 B/C/D):
 - Deterministic namespaces: `mcp_<server>__<tool>` (mcp_contracts); any
   collision with an already-registered (native) tool aborts the WHOLE
   registration before anything is added.
-- Only tools whose operator-owned dispatch decision is ALLOWED are registered.
-  Forbidden / unknown / approval-required tools are NOT registered — calling
-  them fails closed at the gateway ("unknown tool — denied"), and the manager
-  re-evaluates the decision again immediately before dispatch. Approval-required
-  MCP operations therefore stay blocked in M3 (their durable approval lifecycle
-  belongs to a later milestone — no temporary bypass).
+- Tools whose operator-owned dispatch decision is ALLOWED register with
+  requires_approval=False; ALLOWED_WITH_APPROVAL (mutating) tools register with
+  requires_approval=True and run the durable approval lifecycle (M4). DENIED
+  tools (forbidden / unknown or paid cost / disabled) are NEVER registered —
+  calling them fails closed at the gateway ("unknown tool — denied"), and the
+  manager re-evaluates the decision again immediately before dispatch.
+  Dispatch of an approval-gated tool additionally requires a CONSUMED durable
+  approval bound to the exact server/tool/capability-binding/args/run.
 - Actual arguments are validated against the operator-authorized (and
   optionally digest-pinned) schema at dispatch (mcp_args.validate_tool_args).
 - All server-provided descriptions are UNTRUSTED and never shown to the model;
@@ -36,12 +38,13 @@ Rules enforced here (M3 B/C/D):
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from .errors import HiveError, ToolError, ToolPermissionError, ToolValidationError
 from .mcp_args import MAX_ARGS_BYTES
-from .mcp_client import McpSessionManager, check_sdk
-from .mcp_config import McpSideEffect
+from .mcp_client import MCP_PROTOCOL_REVISION, McpSessionManager, check_sdk
+from .mcp_config import McpServerConfig, McpSideEffect
 from .mcp_contracts import DispatchClass, ToolCapability, namespaced_tool_name
 from .mcp_registry import McpRegistry
 from .tool_gateway import redact_secrets
@@ -88,12 +91,15 @@ class McpToolAdapter:
 
     def __init__(self, *, manager: McpSessionManager, server_id: str, tool_name: str,
                  binding: ToolCapability, lease_lookup: Any,
+                 server: McpServerConfig | None = None,
+                 requires_approval: bool = False,
                  op_timeout_seconds: float = 30.0,
                  operator_description: str = "") -> None:
         self._manager = manager
         self._server_id = server_id
         self._tool_name = tool_name
         self._binding = binding
+        self._server = server
         self._lease_lookup = lease_lookup
         self._op_timeout = float(op_timeout_seconds)
         side_effect = _SIDE_EFFECT_MAP.get(binding.side_effect)
@@ -111,12 +117,50 @@ class McpToolAdapter:
             category=MCP_TOOL_CATEGORY,
             side_effect=side_effect,
             idempotent=True,
-            requires_approval=False,  # only ALLOWED (non-mutating) tools register
+            # M4: ALLOWED_WITH_APPROVAL (mutating) tools register with
+            # requires_approval=True so the gateway runs the durable approval
+            # lifecycle; ALLOWED (read-only) tools stay approval-free
+            requires_approval=requires_approval,
             input_model=None,         # schema enforced at dispatch (pinned binding)
             timeout_seconds=self._op_timeout,
             max_input_bytes=MAX_ARGS_BYTES,
             max_output_bytes=binding.max_output_bytes,
         )
+
+    def approval_context(self, args: dict[str, Any]) -> dict[str, Any]:
+        """M4 B: the full durable approval binding for this MCP tool. The
+        gateway passes these as the approval preconditions; the approval row
+        additionally binds run/task/agent (columns), the canonical args sha256
+        (column) and the tool version = capability binding digest. Server
+        annotations never appear here — only operator-owned config + binding."""
+        b = self._binding
+        server = self._server
+        cost_evidence: dict[str, Any] = {"cost_class": b.cost_class.value}
+        if server is not None:
+            cost_evidence["zero_cost_attested"] = bool(server.zero_cost_attested)
+            cost_evidence["local_execution_attested"] = bool(
+                server.local_execution_attested)
+        return {
+            "operation": "mcp_tool_call",
+            "target": f"{b.transport_kind}:{b.server_id}/{b.tool_name}",
+            "preconditions": {
+                "mcp_binding": {
+                    "server_id": b.server_id,
+                    "server_identity": b.server_identity,
+                    "transport_kind": b.transport_kind,
+                    "transport_identity": b.transport_identity,
+                    "protocol_revision": b.protocol_revision,
+                    "tool": b.tool_name,
+                    "namespaced_name": b.namespaced_name,
+                    "binding_digest": b.binding_digest(),
+                    "input_schema_sha256": b.input_schema_sha256,
+                    "side_effect": b.side_effect.value,
+                    "policy_version": b.policy_version,
+                    "max_output_bytes": b.max_output_bytes,
+                    "cost": cost_evidence,
+                },
+            },
+        }
 
     def _lease(self, ctx: Any) -> tuple[str | None, int | None]:
         if self._lease_lookup is None or not getattr(ctx, "run_id", None):
@@ -132,6 +176,10 @@ class McpToolAdapter:
 
     async def _acall(self, args: dict[str, Any], ctx: Any) -> str:
         owner, gen = self._lease(ctx)
+        # M4 C: the gateway sets ctx.approval_id after the ATOMIC
+        # consume-approval + ledger-start; it is forwarded to the manager,
+        # which re-verifies the consumed approval against this exact dispatch.
+        approval_id = getattr(ctx, "approval_id", None)
         try:
             sess = await self._manager.open(
                 self._server_id, run_id=ctx.run_id, task_id=getattr(ctx, "task_id", None),
@@ -139,7 +187,8 @@ class McpToolAdapter:
             try:
                 res = await self._manager.call_tool(
                     sess, self._tool_name, args, run_id=ctx.run_id,
-                    lease_owner=owner, lease_generation=gen)
+                    lease_owner=owner, lease_generation=gen,
+                    approval_id=approval_id)
             finally:
                 await sess.close()
         except HiveError as exc:
@@ -187,11 +236,13 @@ def register_mcp_tools(catalog: Any, manager: McpSessionManager, registry: McpRe
                        op_timeout_seconds: float = 30.0) -> tuple[list[str], list[str]]:
     """Register ALLOWED MCP tools into an existing catalog.
 
-    Returns (registered_names, skipped_names). Skipped = forbidden / denied /
-    approval-required / disabled — never executable (the gateway denies unknown
-    tools, and the manager re-checks the decision at dispatch anyway). A name
-    collision with an existing catalog entry aborts the whole registration
-    BEFORE anything is added (fail closed, no partial state).
+    Returns (registered_names, skipped_names). Skipped = DENIED (forbidden /
+    unknown or paid cost / disabled) — never executable (the gateway denies
+    unknown tools, and the manager re-checks the decision at dispatch anyway).
+    ALLOWED_WITH_APPROVAL tools are registered with requires_approval=True and
+    still need a consumed durable approval at dispatch. A name collision with
+    an existing catalog entry aborts the whole registration BEFORE anything is
+    added (fail closed, no partial state).
 
     Fails closed when the optional `mcp` extra is missing (check_sdk) or when a
     discovery session cannot be opened (e.g. production kill switches)."""
@@ -214,20 +265,29 @@ def register_mcp_tools(catalog: Any, manager: McpSessionManager, registry: McpRe
 
     planned: list[tuple[str, ToolCapability, McpToolAdapter]] = []
     skipped: list[str] = []
+    seen_planned: set[str] = set()
     for server_id, caps in bindings.items():
         entry = registry.server(server_id)
         for b in caps:
             name = namespaced_tool_name(server_id, b.tool_name)
             decision = registry.dispatch_decision(server_id, b.tool_name)
-            if decision.decision is not DispatchClass.ALLOWED:
-                skipped.append(name)  # forbidden / denied / approval-required
+            if decision.decision is DispatchClass.DENIED:
+                skipped.append(name)  # forbidden / unknown or paid cost / disabled
                 continue
+            # M4: ALLOWED_WITH_APPROVAL (mutating) tools ARE registered, with
+            # requires_approval=True — the durable approval lifecycle gates
+            # them at the gateway; dispatch still needs a consumed approval.
+            if name in seen_planned:
+                raise ToolValidationError(
+                    f"duplicate planned MCP tool name {name!r} — aborted (fail closed)")
+            seen_planned.add(name)
             op_desc = entry.tools[b.tool_name].description if b.tool_name in entry.tools else ""
-            adapter = McpToolAdapter(manager=manager, server_id=server_id,
-                                     tool_name=b.tool_name, binding=b,
-                                     lease_lookup=lease_lookup,
-                                     op_timeout_seconds=op_timeout_seconds,
-                                     operator_description=op_desc)
+            adapter = McpToolAdapter(
+                manager=manager, server_id=server_id, tool_name=b.tool_name, binding=b,
+                lease_lookup=lease_lookup, server=entry.server,
+                requires_approval=(decision.decision is DispatchClass.ALLOWED_WITH_APPROVAL),
+                op_timeout_seconds=op_timeout_seconds,
+                operator_description=op_desc)
             planned.append((name, b, adapter))
     # collision check BEFORE any registration (deterministic namespaces vs native)
     for name, _b, _a in planned:
@@ -240,3 +300,50 @@ def register_mcp_tools(catalog: Any, manager: McpSessionManager, registry: McpRe
         catalog.register(adapter.spec, adapter)
         registered.append(name)
     return registered, skipped
+
+
+def make_mcp_approval_verifier(store: Any) -> Callable[..., bool]:
+    """M4 C: build the manager's `approval_verifier` from the durable store.
+
+    Returns True only if the approval row is CONSUMED (consumption happens
+    atomically with the ledger-start row, so CONSUMED proves the gateway
+    authorized this execution), and it is bound to the exact namespaced tool,
+    capability binding digest, canonical args sha256, run and the MCP binding
+    preconditions (server/transport identity, protocol revision, binding
+    digest). Anything missing or mismatched -> False (fail closed)."""
+    import json as _json
+
+    def verify(*, approval_id: str, server_id: str, tool_name: str,
+               binding_digest: str, args_sha256: str, run_id: str | None = None,
+               agent: str | None = None) -> bool:
+        try:
+            row = store.get_approval(approval_id)
+        except Exception:
+            return False
+        if row is None:
+            return False
+        if row.get("status") != "consumed":
+            return False  # pending/approved-but-not-consumed can never dispatch
+        if row.get("tool") != namespaced_tool_name(server_id, tool_name):
+            return False
+        if row.get("tool_version") != binding_digest:
+            return False  # stale capability after a change
+        if row.get("args_sha256") != args_sha256:
+            return False  # argument substitution
+        if run_id is not None and row.get("run_id") != run_id:
+            return False  # cross-run reuse
+        if agent is not None and row.get("agent") != agent:
+            return False  # cross-agent substitution
+        try:
+            pre = _json.loads(row.get("preconditions_json") or "{}")
+        except Exception:
+            return False
+        mb = pre.get("mcp_binding") or {}
+        return (
+            mb.get("server_id") == server_id
+            and mb.get("tool") == tool_name
+            and mb.get("binding_digest") == binding_digest
+            and mb.get("protocol_revision") == MCP_PROTOCOL_REVISION
+        )
+
+    return verify

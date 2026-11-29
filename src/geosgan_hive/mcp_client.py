@@ -167,12 +167,18 @@ class McpSessionManager:
                  environ: dict[str, str] | None = None,
                  work_root: str | None = None,
                  platform: str | None = None,
-                 op_timeout_seconds: float = 60.0) -> None:
+                 op_timeout_seconds: float = 60.0,
+                 approval_verifier: Callable[..., bool] | None = None) -> None:
         self._registry = registry
         self._api_session = api_session
         self._provider_for_endpoint = provider_for_endpoint
         self._lease_lookup = lease_lookup
         self._agent = agent
+        # M4 C: verifies that an approval id is CONSUMED and bound to the exact
+        # server/tool/binding/args/run dispatch. Default None -> approval-gated
+        # (mutating) tools are ALWAYS denied at dispatch (fail closed; production
+        # never wires a verifier). See mcp_tools.make_mcp_approval_verifier.
+        self._approval_verifier = approval_verifier
         # R2: test-only activation flags. Defaults keep production blocked; no
         # production code path (config, CLI, tool_factory, agent input) ever
         # constructs this manager with either flag set (regression-scanned).
@@ -202,15 +208,32 @@ class McpSessionManager:
                 "mismatch) — fail closed")
 
     def _tool_decision(self, server_id: str, tool_name: str):
+        # DENIED always raises (approval can NEVER override it). ALLOWED and
+        # ALLOWED_WITH_APPROVAL are returned; the approval gate is enforced in
+        # call_tool (needs the fresh binding + args digest), never auto-granted.
         d = self._registry.dispatch_decision(server_id, tool_name)
         if d.decision is DispatchClass.DENIED:
             raise McpDispatchError(f"denied: {d.reason}")
-        if d.decision is DispatchClass.ALLOWED_WITH_APPROVAL:
-            # M2: human approval is not wired to MCP dispatch yet — never auto-approve
-            raise McpDispatchError(
-                "mutation requires human approval, which is not auto-granted — "
-                "blocked in M2")
         return d
+
+    def _verify_approval(self, approval_id: str | None, sess: McpSession,
+                         tool_name: str, binding: ToolCapability,
+                         args_digest: str) -> None:
+        """M4 C: an ALLOWED_WITH_APPROVAL dispatch requires a consumed durable
+        approval bound to THIS server/tool/capability-binding/args/run. Any
+        missing or mismatched element fails closed."""
+        if approval_id is None or self._approval_verifier is None:
+            raise McpDispatchError(
+                "mutation requires a consumed durable human approval — none "
+                "present/verified, blocked (fail closed)")
+        ok = self._approval_verifier(
+            approval_id=approval_id, server_id=sess.server_id, tool_name=tool_name,
+            binding_digest=binding.binding_digest(), args_sha256=args_digest,
+            run_id=sess.state.run_id)
+        if not ok:
+            raise McpDispatchError(
+                "approval does not match this dispatch binding (server/tool/"
+                "capability/args/run) — fail closed")
 
     def _check_loopback_fixture(self, rule: Any) -> None:
         """R2: even when the test-only `allow_remote_dispatch=True` override is
@@ -437,36 +460,47 @@ class McpSessionManager:
     async def call_tool(self, sess: McpSession, tool_name: str,
                         args: dict[str, Any], *, run_id: str | None = None,
                         lease_owner: str | None = None,
-                        lease_generation: int | None = None) -> dict[str, Any]:
+                        lease_generation: int | None = None,
+                        approval_id: str | None = None) -> dict[str, Any]:
+        import anyio
+
         from .mcp_args import validate_tool_args
 
-        binding = sess.bindings.get(tool_name)
-        if binding is None:
-            raise McpDispatchError(f"unknown tool {tool_name!r} — not bound (fail closed)")
-        # revalidate authorization + capability identity + lease BEFORE dispatch
-        self._check_lease(run_id or sess.state.run_id, lease_owner, lease_generation)
-        self._tool_decision(sess.server_id, tool_name)
-        if sess.stale:
-            # M3 A: serialize re-binds so concurrent dispatches cannot interleave
-            # discovery/authorization/rebind and observe half-updated bindings
-            import anyio
-
-            if sess._rebind_lock is None:
-                sess._rebind_lock = anyio.Lock()
-            async with sess._rebind_lock:
-                if sess.stale:  # re-check under the lock
-                    tools_result = await self._sdk_call(sess, sess.session.list_tools())
-                    reported = [t.model_dump(by_alias=True, mode="json", exclude_none=True)
-                                for t in tools_result.tools]
-                    bindings = self._registry.bind_capabilities(sess.server_id, reported)
-                    sess.bindings = {b.tool_name: b for b in bindings}
-                    sess.stale = False
+        if sess._rebind_lock is None:
+            sess._rebind_lock = anyio.Lock()
+        # M4 A: the rebind lock is held across the WHOLE dispatch (stale check,
+        # re-bind, decision, approval verification, arg validation, SDK call) so
+        # a concurrent list_changed re-bind can never swap bindings while an
+        # older binding is mid-dispatch — a stale capability can never execute
+        # after a policy/schema change became visible.
+        async with sess._rebind_lock:
+            binding = sess.bindings.get(tool_name)
+            if binding is None:
+                raise McpDispatchError(
+                    f"unknown tool {tool_name!r} — not bound (fail closed)")
+            # revalidate authorization + capability identity + lease BEFORE dispatch
+            self._check_lease(run_id or sess.state.run_id, lease_owner, lease_generation)
+            decision = self._tool_decision(sess.server_id, tool_name)
+            if sess.stale:
+                # re-check under the lock (double-checked)
+                tools_result = await self._sdk_call(sess, sess.session.list_tools())
+                reported = [t.model_dump(by_alias=True, mode="json", exclude_none=True)
+                            for t in tools_result.tools]
+                bindings = self._registry.bind_capabilities(sess.server_id, reported)
+                sess.bindings = {b.tool_name: b for b in bindings}
+                sess.stale = False
                 binding = sess.bindings.get(tool_name)
                 if binding is None:
                     raise McpProtocolError("capability changed: tool no longer present")
-        # actual arguments validated against the operator-authorized schema
-        validated = validate_tool_args(binding.input_schema, args)
-        result = await self._sdk_call(sess, sess.session.call_tool(tool_name, validated))
+                # re-evaluate the decision against the FRESH binding
+                decision = self._tool_decision(sess.server_id, tool_name)
+            # actual arguments validated against the operator-authorized schema
+            validated = validate_tool_args(binding.input_schema, args)
+            if decision.decision is DispatchClass.ALLOWED_WITH_APPROVAL:
+                # M4 C: durable, consumed, exactly-bound approval required
+                self._verify_approval(approval_id, sess, tool_name, binding,
+                                      args_sha256(validated))
+            result = await self._sdk_call(sess, sess.session.call_tool(tool_name, validated))
         # result content is UNTRUSTED: bound + redact + never interpreted
         text_parts: list[str] = []
         total = 0

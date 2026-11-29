@@ -46,13 +46,17 @@ def redact_secrets(text: str) -> str:
 @dataclass
 class ToolExecutionContext:
     """TRUSTED runtime identity for one tool call. run_id/task_id/agent/request_id
-    always originate from the runtime — never from model-generated arguments."""
+    always originate from the runtime — never from model-generated arguments.
+    `approval_id` is set by the gateway itself after the atomic
+    consume-approval + ledger-start (M4); adapters may read it to prove a
+    consumed approval — it can never be supplied by the caller as authorization."""
 
     agent: str
     run_id: str | None = None
     task_id: str | None = None
     request_id: str = field(default_factory=lambda: uuid4().hex)
     created_at: str = field(default_factory=utcnow)
+    approval_id: str | None = None
 
 
 @dataclass
@@ -378,6 +382,10 @@ class ToolGateway:
                     spec, ctx, validated, reg.adapter, run_context, self._sleep
                 )
                 self._start_execution(spec, ctx, execution_id, validated, req, run_row)
+                # M4: the consumed approval id is set by the gateway ONLY after
+                # the atomic consume+ledger-start; adapters forward it so the
+                # MCP manager can re-verify the binding at dispatch.
+                ctx.approval_id = req.approval_id
             else:
                 run_row = self._run_lease(ctx)
                 self._ledger_start(spec, ctx, run_context, execution_id, validated,
@@ -484,6 +492,8 @@ class ToolGateway:
                     spec, ctx, validated, reg.adapter, run_context
                 )
                 self._start_execution(spec, ctx, execution_id, validated, req, run_row)
+                # M4: see execute() — gateway-set consumed approval id
+                ctx.approval_id = req.approval_id
             else:
                 run_row = self._run_lease(ctx)
                 self._ledger_start(spec, ctx, run_context, execution_id, validated,
