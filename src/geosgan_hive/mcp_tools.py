@@ -339,11 +339,24 @@ def make_mcp_approval_verifier(store: Any) -> Callable[..., bool]:
         except Exception:
             return False
         mb = pre.get("mcp_binding") or {}
-        return (
+        if not (
             mb.get("server_id") == server_id
             and mb.get("tool") == tool_name
             and mb.get("binding_digest") == binding_digest
             and mb.get("protocol_revision") == MCP_PROTOCOL_REVISION
-        )
+        ):
+            return False
+        # M5 A: a CONSUMED approval must be bound to the exact ACTIVE ledger
+        # execution (start_execution links them atomically). A consumed
+        # approval whose ledger row is missing or already finished can never
+        # authorize a (repeated) physical dispatch.
+        try:
+            linked = [r for r in store.ledger_list(run_id=row.get("run_id"))
+                      if r.get("approval_id") == approval_id]
+        except Exception:
+            return False
+        if not linked:
+            return False
+        return any(r.get("status") in ("started", "reserved") for r in linked)
 
     return verify

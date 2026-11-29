@@ -70,16 +70,20 @@ def validate_tool_args(schema: Any, args: Any, *,
     except ImportError as exc:
         raise McpUnavailableError(
             "jsonschema is not installed (install the optional 'mcp' extra)") from exc
+    # M4/M5 A: jsonschema's ValidationError str() embeds the OFFENDING VALUE —
+    # never propagate its message and never raise inside the except block (an
+    # implicit __context__ chain would still carry the raw exception into
+    # tracebacks/logs). Only the failing validator keyword is safe; the error is
+    # raised OUTSIDE the except block so no chain exists at all.
+    bad_keyword: str | None = None
     try:
         validator = jsonschema.Draft202012Validator(schema)  # no format checkers, no refs
         validator.validate(args)
     except jsonschema.ValidationError as exc:
-        # M4 A: jsonschema's exc.message QUOTES THE OFFENDING VALUE (e.g.
-        # "'sk-...' is too short") and absolute_path carries argument KEYS —
-        # never propagate either: only the failing validator keyword is safe.
+        bad_keyword = str(exc.validator)
+    except jsonschema.SchemaError:
+        raise McpSchemaError("invalid authorized schema (fail closed)") from None
+    if bad_keyword is not None:
         raise McpArgsError(
-            f"arguments do not match the authorized schema (validator: {exc.validator!r})"
-        ) from exc
-    except jsonschema.SchemaError as exc:
-        raise McpSchemaError(f"invalid authorized schema: {exc}") from exc
+            f"arguments do not match the authorized schema (validator: {bad_keyword!r})")
     return args

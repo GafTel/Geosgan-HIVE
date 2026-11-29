@@ -116,10 +116,15 @@ class ApiToolAdapter:
     operation_id: str = ""
 
     def __init__(self, session: ApiSession, spec: ToolSpec, *,
-                 lease_lookup: Callable[[str], Any] | None = None) -> None:
+                 lease_lookup: Callable[[str], Any] | None = None,
+                 source_registry: Any = None) -> None:
         self.session = session
         self.spec = spec
         self._lease_lookup = lease_lookup
+        # M5: optional durable source registry; when wired, every successful
+        # run-bound call registers an API_RESPONSE provenance record
+        # (metadata-only: locator + hashes + provenance, never the raw body)
+        self._source_registry = source_registry
 
     # -- subclass hooks ---------------------------------------------------------
 
@@ -152,6 +157,49 @@ class ApiToolAdapter:
         port = f":{rule.default_port()}" if rule.port else ""
         return f"{rule.scheme}://{rule.host}{port}{path}"
 
+    def _register_provenance(self, ctx: ToolExecutionContext, result: Any,
+                             path: str, params: dict[str, Any], *,
+                             run_id: str | None, lease_owner: str | None,
+                             lease_gen: int | None) -> str | None:
+        """M5 E.4: register durable provenance for one successful API call.
+        Metadata-only by design: the source record keeps the locator, the
+        response/request hashes and structured provenance — NEVER the raw
+        response bytes. Requires a run-bound, lease-fenced origin (fail closed
+        otherwise); returns the source_id."""
+        reg = self._source_registry
+        if reg is None or run_id is None or lease_owner is None or lease_gen is None:
+            return None
+        import hashlib
+
+        from .outbound import canonical_request_digest
+        from .sources import SourceType
+
+        query = ""
+        if params:
+            from urllib.parse import urlencode
+
+            query = "?" + urlencode(sorted(params.items()), doseq=True)
+        locator = self._source_url(path) + query
+        origin = reg.trusted_origin(run_id=run_id, lease_owner=lease_owner,
+                                    lease_generation=lease_gen,
+                                    agent_id=ctx.agent, task_id=ctx.task_id)
+        return reg.register(
+            origin=origin, source_type=SourceType.API_RESPONSE, provider=self.provider,
+            locator=locator,
+            raw_sha256=hashlib.sha256(result.body).hexdigest(),
+            content_sha256=hashlib.sha256(result.body).hexdigest(),
+            extract_method="api_json_normalize", extract_version="1",
+            provenance={
+                "http_status": result.status, "wire_bytes": result.wire_bytes,
+                "peer": result.peer, "endpoint_id": self.endpoint_id,
+                "operation_id": self.operation_id, "tool": self.spec.name,
+                "request_sha256": canonical_request_digest(
+                    endpoint_id=self.endpoint_id, method="GET", path=path,
+                    params=params, body=None),
+            },
+            license=None, attribution="",
+        )
+
     def execute(self, args: dict[str, Any], ctx: ToolExecutionContext) -> str:
         path, params = self.build_request(args)
         run_id, lease_owner, lease_gen = self._lease_binding(ctx)
@@ -176,6 +224,16 @@ class ApiToolAdapter:
             "url": self._source_url(path),
             "note": "external content is untrusted and not factually verified",
         }
+        # M5: durable, lease-fenced provenance registration (metadata-only)
+        source_id = self._register_provenance(
+            ctx, result, path, params, run_id=run_id, lease_owner=lease_owner,
+            lease_gen=lease_gen)
+        if source_id is not None:
+            out["source_id"] = source_id
+            try:
+                out["citation"] = self._source_registry.cite(source_id)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             out["retrieved_at"] = self.session.store.now_iso()
         except Exception:  # noqa: BLE001
@@ -304,7 +362,7 @@ class WikimediaGetPageAdapter(ApiToolAdapter):
         }
 
 
-def wikimedia_tools(session, lease_lookup=None):
+def wikimedia_tools(session, lease_lookup=None, source_registry=None):
     search_spec = ToolSpec(
         name="wikimedia_search", category="api", side_effect=SideEffect.READ_ONLY,
         idempotent=True, input_model=WikimediaSearchInput,
@@ -320,8 +378,10 @@ def wikimedia_tools(session, lease_lookup=None):
         max_output_bytes=60_000,
     )
     return [
-        (search_spec, WikimediaSearchAdapter(session, search_spec, lease_lookup=lease_lookup)),
-        (get_spec, WikimediaGetPageAdapter(session, get_spec, lease_lookup=lease_lookup)),
+        (search_spec, WikimediaSearchAdapter(session, search_spec, lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
+        (get_spec, WikimediaGetPageAdapter(session, get_spec, lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
     ]
 
 
@@ -337,6 +397,7 @@ def register_api_tools(
     *,
     lease_lookup: Callable[[str], Any] | None = None,
     providers: Iterable[str] | None = None,
+    source_registry: Any = None,
 ) -> list[str]:
     """Register the API tools of the given providers (default: the providers
     enabled in the session's ApiConfig). ALL external API tools are disabled by
@@ -352,7 +413,8 @@ def register_api_tools(
         builder = ADAPTER_BUILDERS.get(provider)
         if builder is None:
             continue  # unknown provider: fail closed (no tools)
-        for spec, adapter in builder(session, lease_lookup):
+        for spec, adapter in builder(session, lease_lookup,
+                                     source_registry=source_registry):
             catalog.register(spec, adapter)
             registered.append(spec.name)
     return registered
@@ -505,7 +567,7 @@ class CrossrefGetDoiAdapter(ApiToolAdapter):
         }
 
 
-def crossref_tools(session, lease_lookup=None):
+def crossref_tools(session, lease_lookup=None, source_registry=None):
     search_spec = ToolSpec(
         name="crossref_search_works", category="api", side_effect=SideEffect.READ_ONLY,
         idempotent=True, input_model=CrossrefSearchInput,
@@ -520,8 +582,10 @@ def crossref_tools(session, lease_lookup=None):
         max_output_bytes=30_000,
     )
     return [
-        (search_spec, CrossrefSearchAdapter(session, search_spec, lease_lookup=lease_lookup)),
-        (doi_spec, CrossrefGetDoiAdapter(session, doi_spec, lease_lookup=lease_lookup)),
+        (search_spec, CrossrefSearchAdapter(session, search_spec, lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
+        (doi_spec, CrossrefGetDoiAdapter(session, doi_spec, lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
     ]
 
 
@@ -681,7 +745,7 @@ class GitHubGetReadmeAdapter(ApiToolAdapter):
         }
 
 
-def github_tools(session, lease_lookup=None):
+def github_tools(session, lease_lookup=None, source_registry=None):
     def spec(name, desc, model, out=60_000):
         return ToolSpec(name=name, category="api", side_effect=SideEffect.READ_ONLY,
                         idempotent=True, input_model=model, description=desc,
@@ -699,10 +763,14 @@ def github_tools(session, lease_lookup=None):
              _GhOwnerRepo, 30_000),
     ]
     adapters = [
-        GitHubSearchAdapter(session, specs[0], lease_lookup=lease_lookup),
-        GitHubGetRepoAdapter(session, specs[1], lease_lookup=lease_lookup),
-        GitHubListReleasesAdapter(session, specs[2], lease_lookup=lease_lookup),
-        GitHubGetReadmeAdapter(session, specs[3], lease_lookup=lease_lookup),
+        GitHubSearchAdapter(session, specs[0], lease_lookup=lease_lookup,
+                              source_registry=source_registry),
+        GitHubGetRepoAdapter(session, specs[1], lease_lookup=lease_lookup,
+                              source_registry=source_registry),
+        GitHubListReleasesAdapter(session, specs[2], lease_lookup=lease_lookup,
+                              source_registry=source_registry),
+        GitHubGetReadmeAdapter(session, specs[3], lease_lookup=lease_lookup,
+                              source_registry=source_registry),
     ]
     return list(zip(specs, adapters, strict=True))
 
@@ -830,7 +898,7 @@ class WorldBankDataAdapter(ApiToolAdapter):
         }
 
 
-def worldbank_tools(session, lease_lookup=None):
+def worldbank_tools(session, lease_lookup=None, source_registry=None):
     specs = [
         ToolSpec(name="worldbank_list_indicators", category="api",
                  side_effect=SideEffect.READ_ONLY, idempotent=True,
@@ -845,8 +913,10 @@ def worldbank_tools(session, lease_lookup=None):
                  max_output_bytes=100_000),
     ]
     return [
-        (specs[0], WorldBankIndicatorsAdapter(session, specs[0], lease_lookup=lease_lookup)),
-        (specs[1], WorldBankDataAdapter(session, specs[1], lease_lookup=lease_lookup)),
+        (specs[0], WorldBankIndicatorsAdapter(session, specs[0], lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
+        (specs[1], WorldBankDataAdapter(session, specs[1], lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
     ]
 
 
@@ -998,7 +1068,7 @@ class OpenMeteoHistoricalAdapter(ApiToolAdapter):
         return out
 
 
-def openmeteo_tools(session, lease_lookup=None):
+def openmeteo_tools(session, lease_lookup=None, source_registry=None):
     specs = [
         ToolSpec(name="openmeteo_forecast", category="api",
                  side_effect=SideEffect.READ_ONLY, idempotent=True,
@@ -1014,8 +1084,10 @@ def openmeteo_tools(session, lease_lookup=None):
                  max_output_bytes=60_000),
     ]
     return [
-        (specs[0], OpenMeteoForecastAdapter(session, specs[0], lease_lookup=lease_lookup)),
-        (specs[1], OpenMeteoHistoricalAdapter(session, specs[1], lease_lookup=lease_lookup)),
+        (specs[0], OpenMeteoForecastAdapter(session, specs[0], lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
+        (specs[1], OpenMeteoHistoricalAdapter(session, specs[1], lease_lookup=lease_lookup,
+                              source_registry=source_registry)),
     ]
 
 

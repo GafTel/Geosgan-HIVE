@@ -372,7 +372,29 @@ def test_m4_cross_agent_and_cross_run_substitution_rejected(tmp_path, mcp_http_s
     base = dict(approval_id=ap["approval_id"], server_id="t1", tool_name="mutate",
                 binding_digest=ap["tool_version"], args_sha256=ap["args_sha256"],
                 run_id=env.run_id)
-    assert verifier(**base) is True  # the genuine binding verifies
+    # M5: the genuine binding verifies only while its ledger execution is ACTIVE
+    assert verifier(**base) is False  # the lifecycle call already completed
+    # construct an active (started) ledger row bound to a consumed approval
+    from geosgan_hive.tool_gateway import ToolExecutionContext as TEC
+    spec = env.catalog.get("mcp_t1__mutate").spec
+    req2 = env.gw.approval_manager.create(
+        ctx=TEC(agent="researcher", run_id=env.run_id, task_id="t"), spec=spec,
+        args={"text": "bind"}, operation="mcp_tool_call", target="t1/mutate",
+        preconditions={"mcp_binding": {
+            "server_id": "t1", "tool": "mutate", "binding_digest": ap["tool_version"],
+            "protocol_revision": "2025-06-18"}})
+    env.gw.approval_manager.decide(req2.approval_id, approve=True, operator="cli:alice")
+    assert env.store.consume_approval(req2.approval_id,
+                                      expected_args_sha256=req2.args_sha256)
+    assert env.store.ledger_start(
+        execution_id="ab" * 16, run_id=env.run_id, task_id="t", agent="researcher",
+        tool="mcp_t1__mutate", tool_version=ap["tool_version"],
+        args_sha256=req2.args_sha256, args_json="{}", status="started",
+        approval_id=req2.approval_id, lease_owner="w1", lease_generation=env.lease)
+    base2 = dict(approval_id=req2.approval_id, server_id="t1", tool_name="mutate",
+                 binding_digest=ap["tool_version"], args_sha256=req2.args_sha256,
+                 run_id=env.run_id)
+    assert verifier(**base2) is True  # active ledger execution -> verifies
     assert verifier(**{**base, "run_id": "other-run"}) is False
     assert verifier(**{**base, "agent": "mallory"}) is False
     assert verifier(**{**base, "args_sha256": args_sha256({"text": "other"})}) is False

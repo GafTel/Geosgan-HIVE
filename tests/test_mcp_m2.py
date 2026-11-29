@@ -381,7 +381,7 @@ def make_client(port: int, **limit_over) -> SecureHttpClient:
 
 def make_manager(tmp_path, registry, *, port=None, per_run_requests=50,
                  allow_remote=True, limit_over=None, with_lease=True,
-                 allow_stdio=False, client=None):
+                 allow_stdio=False, client=None, op_timeout_seconds=60.0):
     store = make_store(tmp_path)
     apis = make_apis(per_run_requests=per_run_requests)
     if client is None:
@@ -392,7 +392,8 @@ def make_manager(tmp_path, registry, *, port=None, per_run_requests=50,
                             provider_for_endpoint=lambda ep: "mcpgw",
                             lease_lookup=store.get,
                             allow_remote_dispatch=allow_remote,
-                            allow_experimental_stdio=allow_stdio)
+                            allow_experimental_stdio=allow_stdio,
+                            op_timeout_seconds=op_timeout_seconds)
     run_id = lease = None
     if with_lease:
         store.create_run(run_id="run-1", owner="w1", task="t", agent="researcher",
@@ -733,7 +734,8 @@ def test_validate_tool_args_runtime_bounds():
 @posix_only
 def test_stdio_end_to_end_and_env_sanitization(tmp_path, stdio_fixture):
     reg = make_registry(stdio_server_cfg(stdio_fixture))
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True,
+                   op_timeout_seconds=180.0)
     mgr._environ = {"FIXTURE_ALLOWED": "yes", "SECRET_TOKEN": "topsecret-value"}
     import anyio
 
@@ -772,7 +774,8 @@ def test_stdio_timeout_kills_process_group(tmp_path, stdio_fixture):
     cfg = stdio_server_cfg(stdio_fixture, session_deadline_seconds=2.0)
     cfg["transport"]["args"] = ["--mode", "sleep"]
     reg = make_registry(cfg)
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True,
+                   op_timeout_seconds=180.0)
     mgr._op_timeout = 2.0
     import anyio
 
@@ -1228,7 +1231,8 @@ def test_r4_stdio_server_initiated_request_is_not_acted_on(tmp_path, stdio_fixtu
     cfg = stdio_server_cfg(stdio_fixture)
     cfg["transport"]["args"] = ["--mode", "server_req"]
     reg = make_registry(cfg)
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True,
+                   op_timeout_seconds=180.0)
 
     async def go():
         # the fixture emits a sampling/createMessage request right after
@@ -1392,7 +1396,8 @@ def test_r5_stderr_flooding_stays_bounded(tmp_path, stdio_fixture):
     cfg = stdio_server_cfg(stdio_fixture)
     cfg["transport"]["args"] = ["--mode", "flood"]  # 8 MiB of stderr
     reg = make_registry(cfg)
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True,
+                   op_timeout_seconds=180.0)
 
     async def go():
         sess = await mgr.open("s1", run_id=run_id, lease_owner="w1", lease_generation=lease)

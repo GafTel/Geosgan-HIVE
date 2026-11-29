@@ -141,8 +141,11 @@ def build_tool_gateway(
 
         session = build_api_session(config, store, approval_manager)
         if session is not None:
+            # M5: API tools register durable (metadata-only) source provenance
+            # for every successful run-bound call
             register_api_tools(catalog, session, lease_lookup=lease_lookup,
-                               providers=apis.enabled)
+                               providers=apis.enabled,
+                               source_registry=SourceRegistry(store))
             # W3: secure web retrieval tool (only when the `web` provider is
             # enabled AND operator web endpoint policies exist; deny-by-default
             # via the same ToolPolicy; outbound auth + budgets via ApiSession)
