@@ -79,9 +79,10 @@ def make_env(tmp_path, port, server_over=None, per_run_requests=50, limit_over=N
                                              per_run_requests=per_run_requests,
                                              limit_over=limit_over)
     if with_verifier:
-        # M4: wire the durable-approval verifier into the manager
-        from geosgan_hive import make_mcp_approval_verifier
+        # M4/M6-A: wire the durable-approval verifier + single-dispatch marker
+        from geosgan_hive import make_mcp_approval_verifier, make_mcp_dispatch_marker
         mgr._approval_verifier = make_mcp_approval_verifier(store)
+        mgr._dispatch_marker = make_mcp_dispatch_marker(store)
     catalog = ToolCatalog()
     if with_native:
         t = CalculatorTool()

@@ -168,7 +168,8 @@ class McpSessionManager:
                  work_root: str | None = None,
                  platform: str | None = None,
                  op_timeout_seconds: float = 60.0,
-                 approval_verifier: Callable[..., bool] | None = None) -> None:
+                 approval_verifier: Callable[..., bool] | None = None,
+                 dispatch_marker: Callable[..., bool] | None = None) -> None:
         self._registry = registry
         self._api_session = api_session
         self._provider_for_endpoint = provider_for_endpoint
@@ -179,6 +180,11 @@ class McpSessionManager:
         # (mutating) tools are ALWAYS denied at dispatch (fail closed; production
         # never wires a verifier). See mcp_tools.make_mcp_approval_verifier.
         self._approval_verifier = approval_verifier
+        # M6-A: atomic single-dispatch CAS (started -> mcp_dispatched) bound to
+        # (execution_id, approval_id). Default None -> approval-gated dispatch is
+        # ALWAYS denied (fail closed): active-ledger verification alone must not
+        # authorize repeated physical mutations.
+        self._dispatch_marker = dispatch_marker
         # R2: test-only activation flags. Defaults keep production blocked; no
         # production code path (config, CLI, tool_factory, agent input) ever
         # constructs this manager with either flag set (regression-scanned).
@@ -218,22 +224,34 @@ class McpSessionManager:
 
     def _verify_approval(self, approval_id: str | None, sess: McpSession,
                          tool_name: str, binding: ToolCapability,
-                         args_digest: str) -> None:
-        """M4 C: an ALLOWED_WITH_APPROVAL dispatch requires a consumed durable
-        approval bound to THIS server/tool/capability-binding/args/run. Any
-        missing or mismatched element fails closed."""
+                         args_digest: str, execution_id: str | None = None) -> None:
+        """M4 C / M6-A: an ALLOWED_WITH_APPROVAL dispatch requires a consumed
+        durable approval bound to THIS server/tool/capability-binding/args/run
+        AND exact execution id, plus an atomic single-dispatch marker win.
+        Any missing or mismatched element fails closed."""
         if approval_id is None or self._approval_verifier is None:
             raise McpDispatchError(
                 "mutation requires a consumed durable human approval — none "
                 "present/verified, blocked (fail closed)")
+        if self._dispatch_marker is None:
+            raise McpDispatchError(
+                "no single-dispatch marker wired — approval-gated dispatch blocked "
+                "(fail closed)")
+        # M6-A: CAS started -> mcp_dispatched FIRST (single winner); a repeated or
+        # concurrent attempt for the same execution fails here, before any wire
+        if not self._dispatch_marker(execution_id=execution_id,
+                                     approval_id=approval_id):
+            raise McpDispatchError(
+                "execution already dispatched (or unknown) — repeated physical "
+                "dispatch of one approval is denied (fail closed)")
         ok = self._approval_verifier(
             approval_id=approval_id, server_id=sess.server_id, tool_name=tool_name,
             binding_digest=binding.binding_digest(), args_sha256=args_digest,
-            run_id=sess.state.run_id)
+            run_id=sess.state.run_id, execution_id=execution_id)
         if not ok:
             raise McpDispatchError(
                 "approval does not match this dispatch binding (server/tool/"
-                "capability/args/run) — fail closed")
+                "capability/args/run/execution) — fail closed")
 
     def _check_loopback_fixture(self, rule: Any) -> None:
         """R2: even when the test-only `allow_remote_dispatch=True` override is
@@ -461,7 +479,8 @@ class McpSessionManager:
                         args: dict[str, Any], *, run_id: str | None = None,
                         lease_owner: str | None = None,
                         lease_generation: int | None = None,
-                        approval_id: str | None = None) -> dict[str, Any]:
+                        approval_id: str | None = None,
+                        execution_id: str | None = None) -> dict[str, Any]:
         import anyio
 
         from .mcp_args import validate_tool_args
@@ -497,9 +516,10 @@ class McpSessionManager:
             # actual arguments validated against the operator-authorized schema
             validated = validate_tool_args(binding.input_schema, args)
             if decision.decision is DispatchClass.ALLOWED_WITH_APPROVAL:
-                # M4 C: durable, consumed, exactly-bound approval required
+                # M4 C / M6-A: durable, consumed, exactly-bound approval required,
+                # bound to the exact execution id, with an atomic single-dispatch win
                 self._verify_approval(approval_id, sess, tool_name, binding,
-                                      args_sha256(validated))
+                                      args_sha256(validated), execution_id=execution_id)
             result = await self._sdk_call(sess, sess.session.call_tool(tool_name, validated))
         # result content is UNTRUSTED: bound + redact + never interpreted
         text_parts: list[str] = []

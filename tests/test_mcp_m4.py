@@ -536,6 +536,8 @@ def test_m4_timeout_during_mutation_marks_unknown_never_replays(tmp_path, mcp_ht
     reg = make_registry(http_server_cfg(**MUTATE_SERVER))
     mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
     mgr._approval_verifier = make_mcp_approval_verifier(store)
+    from geosgan_hive import make_mcp_dispatch_marker
+    mgr._dispatch_marker = make_mcp_dispatch_marker(store)
     catalog = ToolCatalog()
     registered, _ = register_mcp_tools(catalog, mgr, reg, lease_lookup=store.get,
                                        run_id=run_id, lease_owner="w1",

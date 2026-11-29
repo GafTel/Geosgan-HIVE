@@ -183,6 +183,12 @@ class ApiToolAdapter:
         origin = reg.trusted_origin(run_id=run_id, lease_owner=lease_owner,
                                     lease_generation=lease_gen,
                                     agent_id=ctx.agent, task_id=ctx.task_id)
+        # M6-A: an offline loopback fixture must never be mislabelable as genuine
+        # external retrieval — flag it explicitly in the provenance metadata
+        # (production config cannot create loopback rules, so this flag can only
+        # be true for test fixtures)
+        offline_loopback = bool(getattr(getattr(self.session.client, "config", None),
+                                        "allow_loopback", False))
         return reg.register(
             origin=origin, source_type=SourceType.API_RESPONSE, provider=self.provider,
             locator=locator,
@@ -193,6 +199,7 @@ class ApiToolAdapter:
                 "http_status": result.status, "wire_bytes": result.wire_bytes,
                 "peer": result.peer, "endpoint_id": self.endpoint_id,
                 "operation_id": self.operation_id, "tool": self.spec.name,
+                "offline_loopback_fixture": offline_loopback,
                 "request_sha256": canonical_request_digest(
                     endpoint_id=self.endpoint_id, method="GET", path=path,
                     params=params, body=None),

@@ -55,7 +55,10 @@ _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 #: query parameter names whose values are NEVER persisted
 _SENSITIVE_PARAM = re.compile(
-    r"(key|token|secret|password|passwd|sig|signature|auth|credential|session|cookie)",
+    # M6-A: mailto/email added — e.g. the Crossref polite-pool address is PII
+    # and must never be persisted in a source locator
+    r"(key|token|secret|password|passwd|sig|signature|auth|credential|session|cookie"
+    r"|mailto|email)",
     re.IGNORECASE,
 )
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")

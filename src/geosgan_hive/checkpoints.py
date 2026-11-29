@@ -1612,6 +1612,21 @@ class CheckpointStore:
                 )
             return cur.rowcount == 1
 
+    def ledger_mark_dispatched(self, execution_id: str, *, approval_id: str) -> bool:
+        """M6-A: atomic compare-and-set `started` -> `mcp_dispatched`, bound to the
+        approval id. Exactly ONE caller wins (rowcount==1) — an approval-gated
+        execution can never authorize a second physical dispatch, even under
+        concurrent or repeated attempts. Pure code change; schema v13 untouched.
+        The gateway's later ledger_finish may still transition the row to a
+        terminal state."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE tool_executions SET status='mcp_dispatched' "
+                "WHERE execution_id=? AND approval_id=? AND status='started'",
+                (execution_id, approval_id),
+            )
+            return cur.rowcount == 1
+
     def ledger_get(self, execution_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(

@@ -176,10 +176,12 @@ class McpToolAdapter:
 
     async def _acall(self, args: dict[str, Any], ctx: Any) -> str:
         owner, gen = self._lease(ctx)
-        # M4 C: the gateway sets ctx.approval_id after the ATOMIC
-        # consume-approval + ledger-start; it is forwarded to the manager,
-        # which re-verifies the consumed approval against this exact dispatch.
+        # M4/M6-A: the gateway sets ctx.approval_id AND ctx.execution_id after
+        # the ATOMIC consume-approval + ledger-start; both are forwarded to the
+        # manager, which re-verifies the consumed approval against this exact
+        # execution and CAS-marks it so no repeated physical dispatch is possible.
         approval_id = getattr(ctx, "approval_id", None)
+        execution_id = getattr(ctx, "execution_id", None)
         try:
             sess = await self._manager.open(
                 self._server_id, run_id=ctx.run_id, task_id=getattr(ctx, "task_id", None),
@@ -188,7 +190,7 @@ class McpToolAdapter:
                 res = await self._manager.call_tool(
                     sess, self._tool_name, args, run_id=ctx.run_id,
                     lease_owner=owner, lease_generation=gen,
-                    approval_id=approval_id)
+                    approval_id=approval_id, execution_id=execution_id)
             finally:
                 await sess.close()
         except HiveError as exc:
@@ -315,7 +317,7 @@ def make_mcp_approval_verifier(store: Any) -> Callable[..., bool]:
 
     def verify(*, approval_id: str, server_id: str, tool_name: str,
                binding_digest: str, args_sha256: str, run_id: str | None = None,
-               agent: str | None = None) -> bool:
+               agent: str | None = None, execution_id: str | None = None) -> bool:
         try:
             row = store.get_approval(approval_id)
         except Exception:
@@ -346,10 +348,11 @@ def make_mcp_approval_verifier(store: Any) -> Callable[..., bool]:
             and mb.get("protocol_revision") == MCP_PROTOCOL_REVISION
         ):
             return False
-        # M5 A: a CONSUMED approval must be bound to the exact ACTIVE ledger
-        # execution (start_execution links them atomically). A consumed
-        # approval whose ledger row is missing or already finished can never
-        # authorize a (repeated) physical dispatch.
+        # M5/M6-A: a CONSUMED approval must be bound to the exact ACTIVE ledger
+        # execution (start_execution links them atomically). When the gateway
+        # supplies the execution id, the linked row must be THAT execution.
+        # A consumed approval whose ledger row is missing or already finished
+        # can never authorize a (repeated) physical dispatch.
         try:
             linked = [r for r in store.ledger_list(run_id=row.get("run_id"))
                       if r.get("approval_id") == approval_id]
@@ -357,6 +360,33 @@ def make_mcp_approval_verifier(store: Any) -> Callable[..., bool]:
             return False
         if not linked:
             return False
-        return any(r.get("status") in ("started", "reserved") for r in linked)
+        active = [r for r in linked
+                  if r.get("status") in ("started", "reserved", "mcp_dispatched")]
+        if not active:
+            return False
+        if execution_id is not None and not any(
+                r.get("execution_id") == execution_id for r in active):
+            return False  # not THIS exact execution
+        return True
 
     return verify
+
+
+def make_mcp_dispatch_marker(store: Any) -> Callable[..., bool]:
+    """M6-A: atomic single-dispatch marker for approval-gated MCP executions.
+
+    CAS `started` -> `mcp_dispatched` bound to (execution_id, approval_id) in ONE
+    transaction: exactly one caller wins, so repeated or concurrent physical
+    dispatch attempts for the same ledger execution all fail closed after the
+    first. Wired as the manager's `dispatch_marker`; not wiring it blocks
+    approval-gated dispatch entirely (fail closed)."""
+
+    def mark(*, execution_id: str | None, approval_id: str) -> bool:
+        if execution_id is None:
+            return False
+        try:
+            return bool(store.ledger_mark_dispatched(execution_id, approval_id=approval_id))
+        except Exception:
+            return False
+
+    return mark
