@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -313,7 +314,7 @@ async def test_sources_citations_and_artifact_download(rt):
     # fails closed and the download is asserted to be REJECTED below)
     import hashlib as _h
     sha = _h.sha256(b"# report\nhello artifact").hexdigest()
-    if sys.platform == "nt":
+    if os.name == "nt":
         sid2 = None
     else:
         rt.sandbox.write_text("report.md", "# report\nhello artifact",
@@ -368,7 +369,7 @@ async def test_artifact_traversal_rejected(tmp_path, monkeypatch):
                      provider="docgen", locator="workspace://x",
                      storage="workspace", workspace_relpath="../../etc/passwd",
                      content=b"x", content_sha256=hashlib.sha256(b"x").hexdigest())
-    if sys.platform == "nt":
+    if os.name == "nt":
         # Windows fail-closed: workspace registration itself is refused
         import hashlib as _h
         with pytest.raises((CheckpointError, SandboxViolationError)):
