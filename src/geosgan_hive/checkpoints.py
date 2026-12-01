@@ -1647,6 +1647,54 @@ class CheckpointStore:
                 )
             return cur.rowcount == 1
 
+    # ---- meta kv + M6 application-API helpers (schema v13 `meta` table) -------
+
+    def meta_get(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def meta_put(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def idem_claim(self, *, identity: str, key: str, digest: str,
+                   run_id: str) -> tuple[str, str | None]:
+        """M6-G: durable idempotent task submission, atomic under the store lock.
+        Returns ("created", run_id) on first claim, ("replay", run_id) when the
+        SAME identity+key+canonical digest is resubmitted (same run returned,
+        never a duplicate execution), and ("conflict", None) when the key is
+        reused with a DIFFERENT payload (rejected). Survives restarts (meta
+        table, schema v13)."""
+        mkey = f"idem:{identity}:{key}"
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key=?", (mkey,)).fetchone()
+            if row is not None:
+                try:
+                    rec = json.loads(row["value"])
+                except (ValueError, TypeError):
+                    return "conflict", None
+                if rec.get("digest") == digest:
+                    return "replay", rec.get("run_id")
+                return "conflict", None
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                (mkey, json.dumps({"digest": digest, "run_id": run_id,
+                                   "created_at": self.now_iso()})))
+            return "created", run_id
+
+    def set_run_owner(self, run_id: str, identity: str) -> None:
+        """M6-E: object-level ownership of an API-created run (identity is a
+        token DIGEST, never the raw credential)."""
+        self.meta_put(f"runowner:{run_id}", identity)
+
+    def get_run_owner(self, run_id: str) -> str | None:
+        return self.meta_get(f"runowner:{run_id}")
+
     def ledger_mark_dispatched(self, execution_id: str, *, approval_id: str) -> bool:
         """M6-A: atomic compare-and-set `started` -> `mcp_dispatched`, bound to the
         approval id. Exactly ONE caller wins (rowcount==1) — an approval-gated
