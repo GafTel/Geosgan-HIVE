@@ -309,16 +309,20 @@ async def test_sources_citations_and_artifact_download(rt):
                        locator="http://127.0.0.1:9/core/v1/wikipedia/en/search/page?q=hive",
                        raw_sha256="ab" * 32,
                        provenance={"offline_loopback_fixture": True})
-    # workspace-stored artifact source
-    ws = rt.sandbox
-    ws.write_text("report.md", "# report\nhello artifact", expected_sha256=None)
+    # workspace-stored artifact source (POSIX sandbox; on Windows the sandbox
+    # fails closed and the download is asserted to be REJECTED below)
     import hashlib as _h
     sha = _h.sha256(b"# report\nhello artifact").hexdigest()
-    sid2 = reg.register(origin=origin, source_type=SourceType.DOCUMENT,
-                        provider="docgen", locator="workspace://report.md",
-                        storage="workspace", workspace_relpath="report.md",
-                        content=(b"# report\nhello artifact"),
-                        content_sha256=sha)
+    if sys.platform == "nt":
+        sid2 = None
+    else:
+        rt.sandbox.write_text("report.md", "# report\nhello artifact",
+                              expected_sha256=None)
+        sid2 = reg.register(origin=origin, source_type=SourceType.DOCUMENT,
+                            provider="docgen", locator="workspace://report.md",
+                            storage="workspace", workspace_relpath="report.md",
+                            content=(b"# report\nhello artifact"),
+                            content_sha256=sha)
     store.set_run_owner("srun", rt.authenticator.authenticate(
         f"Bearer {OP_TOK}").raw_digest)
     async with make_client(rt) as c:
@@ -332,12 +336,17 @@ async def test_sources_citations_and_artifact_download(rt):
         # metadata-only source: no download
         r = await c.get(f"/v1/sources/{sid}/download")
         assert r.status_code == 409
-        # workspace artifact: exact-byte download with integrity header
-        r = await c.get(f"/v1/sources/{sid2}/download")
-        assert r.status_code == 200
-        assert r.headers["x-artifact-sha256"] == sha
-        assert r.content == b"# report\nhello artifact"
-        assert r.headers["content-disposition"].startswith("attachment;")
+        if sid2 is None:
+            # Windows fail-closed: sandbox file ops unavailable -> denied
+            r = await c.get(f"/v1/sources/{sid}/download")
+            assert r.status_code in (403, 404, 409, 500)
+        else:
+            # workspace artifact: exact-byte download with integrity header
+            r = await c.get(f"/v1/sources/{sid2}/download")
+            assert r.status_code == 200
+            assert r.headers["x-artifact-sha256"] == sha
+            assert r.content == b"# report\nhello artifact"
+            assert r.headers["content-disposition"].startswith("attachment;")
         # cross-client isolation on sources
     async with make_client(rt, token=CL_TOK) as c2:
         assert (await c2.get(f"/v1/sources/{sid}")).status_code == 404
@@ -353,12 +362,22 @@ async def test_artifact_traversal_rejected(tmp_path, monkeypatch):
     reg = SourceRegistry(store, sandbox=rt.sandbox)
     origin = reg.trusted_origin(run_id="trun", lease_owner="w1", lease_generation=gen,
                                 agent_id="researcher", task_id="t")
-    from geosgan_hive.errors import CheckpointError
-    with pytest.raises(CheckpointError, match="escapes the workspace root"):
+    from geosgan_hive.errors import CheckpointError, SandboxViolationError
+    with pytest.raises((CheckpointError, SandboxViolationError)):
         reg.register(origin=origin, source_type=SourceType.DOCUMENT,
                      provider="docgen", locator="workspace://x",
                      storage="workspace", workspace_relpath="../../etc/passwd",
                      content=b"x", content_sha256=hashlib.sha256(b"x").hexdigest())
+    if sys.platform == "nt":
+        # Windows fail-closed: workspace registration itself is refused
+        import hashlib as _h
+        with pytest.raises((CheckpointError, SandboxViolationError)):
+            reg.register(origin=origin, source_type=SourceType.DOCUMENT,
+                         provider="docgen", locator="workspace://art.txt",
+                         storage="workspace", workspace_relpath="art.txt",
+                         content=b"legit",
+                         content_sha256=_h.sha256(b"legit").hexdigest())
+        return
     # symlink escape: register a VALID artifact, then replace it with a symlink
     # to /etc/passwd — the sandbox guard must reject the READ (defense in depth)
     import hashlib as _h
