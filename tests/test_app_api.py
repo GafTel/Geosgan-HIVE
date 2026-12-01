@@ -491,3 +491,82 @@ def test_missing_extra_fails_closed(tmp_path):
 def test_pin_check_exact():
     assert check_api_deps() == {"fastapi": "0.165.0", "uvicorn": "0.55.0",
                                 "starlette": "1.10.0"}
+
+
+def test_real_uvicorn_loopback_server_e2e(tmp_path, monkeypatch):
+    """Full stack over a REAL loopback socket: uvicorn server in a thread,
+    urllib client — health open, auth enforced, Host attack rejected,
+    idempotent submit + run completion via scripted fake LLMs."""
+    import socket
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    import uvicorn
+
+    rt = make_runtime(tmp_path, monkeypatch)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    rt.server_config.port = port
+    app = create_app(rt)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 15
+        while not server.started and time.time() < deadline:
+            time.sleep(0.05)
+        assert server.started
+        base = f"http://127.0.0.1:{port}"
+
+        def call(path, *, token=None, host=None, method="GET", body=None):
+            req = urllib.request.Request(base + path, method=method,
+                                         data=body.encode() if body else None)
+            if token:
+                req.add_header("Authorization", f"Bearer {token}")
+            if host:
+                req.add_header("Host", host)
+            if body:
+                req.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, resp.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+
+        st, body = call("/v1/health")
+        assert st == 200 and '"ok"' in body
+        st, _ = call("/v1/ready")
+        assert st == 401
+        st, body = call("/v1/ready", token=OP_TOK)
+        assert st == 200 and '"ready":true' in body
+        st, _ = call("/v1/ready", token=OP_TOK, host="evil.example")
+        assert st == 421
+        # idempotent submit + completion over the real socket
+        payload = json.dumps({"task": "socket e2e", "idempotency_key": "sock-1"})
+        st, body = call("/v1/runs", token=OP_TOK, method="POST", body=payload)
+        assert st == 202, body
+        rid = json.loads(body)["run_id"]
+        st, body = call("/v1/runs", token=OP_TOK, method="POST", body=payload)
+        assert st == 202 and json.loads(body)["run_id"] == rid and \
+            json.loads(body)["idempotent"] is True
+        state = "queued"
+        for _ in range(60):
+            st, body = call(f"/v1/runs/{rid}", token=OP_TOK)
+            state = json.loads(body)["state"]
+            if state in ("completed", "failed", "cancelled"):
+                break
+            time.sleep(0.1)
+        assert state == "completed", body
+        st, body = call(f"/v1/runs/{rid}/events", token=OP_TOK)
+        assert st == 200 and '"run_state"' in body
+        st, body = call("/v1/capabilities", token=CL_TOK)
+        assert st == 200 and '"ollama"' in body
+        st, _ = call("/v1/runs/suspended", token=CL_TOK)
+        assert st == 403
+    finally:
+        server.should_exit = True
+        thread.join(15)
