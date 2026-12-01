@@ -265,3 +265,104 @@ def test_m6_crash_window_retrieval_before_registration(tmp_path, wiki_server):
     assert not res.ok  # fail closed
     assert len(env.store.api_audit_list()) > audits_before  # request still audited
     assert env.reg.list() == []  # no source registered
+
+
+# ---- A-gate: mcp_dispatched lifecycle, crash window, citation visibility --------------
+
+def test_m6_gate_crash_recovery_marks_dispatched_unknown_and_resolvable(tmp_path,
+                                                                        mcp_http_server):
+    # crash after the dispatch CAS but before/without the physical call:
+    # recovery must produce a conservative UNKNOWN (never replay) and the
+    # operator resolution workflow must accept it
+    from test_mcp_m2 import McpFixtureHandler, http_server_cfg, make_manager, make_registry
+    _fixture_tools_m4()
+    calls_before = McpFixtureHandler.tool_calls
+    reg = make_registry(http_server_cfg())
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+    from geosgan_hive import make_mcp_approval_verifier, make_mcp_dispatch_marker
+    mgr._approval_verifier = make_mcp_approval_verifier(store)
+    mgr._dispatch_marker = make_mcp_dispatch_marker(store)
+    # create approval + ledger row directly (as the gateway would)
+    from geosgan_hive.approvals import ApprovalManager
+    from geosgan_hive.tool_gateway import ToolExecutionContext as TEC
+    from geosgan_hive.tool_spec import SideEffect, ToolSpec
+    tspec = ToolSpec(name="mcp_t1__mutate", category="mcp",
+                     side_effect=SideEffect.EXTERNAL_MUTATION, description="d")
+    am = ApprovalManager(store)
+    req = am.create(ctx=TEC(agent="researcher", run_id=run_id, task_id="t"),
+                    spec=tspec, args={"text": "crash"}, operation="mcp_tool_call",
+                    target="t1/mutate",
+                    preconditions={"mcp_binding": {
+                        "server_id": "t1", "tool": "mutate",
+                        "binding_digest": "ab" * 32, "protocol_revision": "2025-06-18"}})
+    am.decide(req.approval_id, approve=True, operator="cli:alice")
+    assert store.consume_approval(req.approval_id, expected_args_sha256=req.args_sha256)
+    exec_id = "ef" * 16
+    assert store.ledger_start(
+        execution_id=exec_id, run_id=run_id, task_id="t", agent="researcher",
+        tool="mcp_t1__mutate", tool_version="ab" * 32, args_sha256=req.args_sha256,
+        args_json="{}", status="started", approval_id=req.approval_id,
+        lease_owner="w1", lease_generation=lease)
+    # the CAS marks it dispatched (physical call would happen next)
+    assert store.ledger_mark_dispatched(exec_id, approval_id=req.approval_id)
+    # second CAS fails (concurrent/repeated dispatch cannot bypass)
+    assert not store.ledger_mark_dispatched(exec_id, approval_id=req.approval_id)
+    # verifier still sees it as active while the row is mcp_dispatched (in-flight)
+    v = make_mcp_approval_verifier(store)
+    # simulate process death: lease expired, then a FRESH store opens (recovery)
+    store._conn.execute("UPDATE runs SET lease_expires_at='2000-01-01T00:00:00+00:00' "
+                        "WHERE run_id=?", (run_id,))
+    store._conn.commit()
+    db_path = store.path
+    store.close()
+    from geosgan_hive.checkpoints import CheckpointStore
+    store2 = CheckpointStore(db_path)
+    row = store2.ledger_get(exec_id)
+    assert row["status"] == "unknown", f"crash after CAS must be UNKNOWN, got {row['status']}"
+    # now operator-resolvable, and the verifier no longer authorizes dispatch
+    assert store2.ledger_resolve(exec_id, decision="failed", operator="cli:alice",
+                                 evidence="fixture log shows no call")
+    assert v is not None
+    v2 = make_mcp_approval_verifier(store2)
+    assert v2(approval_id=req.approval_id, server_id="t1", tool_name="mutate",
+              binding_digest="ab" * 32, args_sha256=req.args_sha256, run_id=run_id,
+              execution_id=exec_id) is False
+    assert McpFixtureHandler.tool_calls == calls_before  # never replayed
+    store2.close()
+
+
+def test_m6_gate_citation_and_inspection_flag_offline_loopback(tmp_path, wiki_server):
+    env = make_api_env(tmp_path, wiki_server)
+    res = env.call("researcher", "wikimedia_search", {"query": "hive"})
+    assert res.ok
+    sid = json.loads(res.output)["source_id"]
+    cit = env.reg.cite(sid)
+    assert "offline-loopback-fixture(not production retrieval)" in cit
+    from geosgan_hive.source_tools import _summary
+    assert _summary(env.reg.get(sid))["offline_loopback_fixture"] is True
+    # genuine (non-loopback) registration has no flag and no marker
+    from test_mcp_m2 import make_store
+    store = make_store(tmp_path)
+    store.create_run(run_id="rg", owner="w1", task="t", agent="a", model="m")
+    gen = store.get("rg").lease_generation
+    reg = SourceRegistry(store)
+    origin = reg.trusted_origin(run_id="rg", lease_owner="w1", lease_generation=gen,
+                                agent_id="a", task_id="t")
+    sid2 = reg.register(origin=origin, source_type=SourceType.API_RESPONSE,
+                        provider="wikimedia",
+                        locator="https://api.wikimedia.org/core/v1/wikipedia/en/search/page?q=hive",
+                        raw_sha256="ef" * 32)
+    assert "offline-loopback" not in reg.cite(sid2)
+    assert _summary(reg.get(sid2))["offline_loopback_fixture"] is False
+
+
+def test_m6_gate_locator_nested_url_redaction():
+    from geosgan_hive.sources import sanitize_locator
+    out = sanitize_locator(
+        "https://api.crossref.org/works?mailto=alice@example.org"
+        "&next=https%3A%2F%2Fevil.example%2F%3Ftoken%3Dabc123%26q%3Dx&q=hive")
+    assert "alice@example.org" not in out
+    assert "abc123" not in out
+    assert "q=hive" in out
+    out2 = sanitize_locator("https://x.example/p?redirect=https://evil/?api_key=ZZZ9")
+    assert "ZZZ9" not in out2

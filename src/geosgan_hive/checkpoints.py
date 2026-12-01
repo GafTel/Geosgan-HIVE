@@ -972,9 +972,19 @@ class CheckpointStore:
     def _recover_crashed(self) -> None:
         """Crash recovery at open: RUNNING with a stale/absent lease means the owning
         process died -> FAILED with a diagnostic. WAITING rows only get their stale
-        lease cleared (they stay eligible for the recovery worker)."""
+        lease cleared (they stay eligible for the recovery worker).
+
+        M6-A: tool_executions rows of crashed runs that were in-flight
+        (`started` / `mcp_dispatched` — the physical call may or may not have
+        happened) become UNKNOWN: conservative, operator-resolvable, and NEVER
+        auto-replayed. Rows only `reserved` (never dispatched) become CANCELLED."""
         now = self.now_iso()
         with self._lock, self._conn:
+            crashed = self._conn.execute(
+                "SELECT run_id FROM runs WHERE state=? AND (lease_owner IS NULL OR "
+                "lease_expires_at <= ?)",
+                (ExecutionState.RUNNING.value, now),
+            ).fetchall()
             self._conn.execute(
                 "UPDATE runs SET state=?, error=?, lease_owner=NULL, lease_expires_at=NULL, "
                 "updated_at=? WHERE state=? AND (lease_owner IS NULL OR lease_expires_at <= ?)",
@@ -997,6 +1007,31 @@ class CheckpointStore:
                     now,
                 ),
             )
+            # M6-A: conservative uncertain outcomes for in-flight tool executions of
+            # crashed runs; reserved-but-never-dispatched rows are cleanly cancelled
+            if crashed:
+                ids = [r["run_id"] for r in crashed]
+                ph = ",".join("?" for _ in ids)
+                self._conn.execute(
+                    "UPDATE tool_executions SET status=?, error=?, finished_at=? "
+                    f"WHERE run_id IN ({ph}) AND status IN ('started', 'mcp_dispatched')",
+                    (
+                        ToolExecutionStatus.UNKNOWN.value,
+                        "process crash detected while execution in flight; outcome "
+                        "uncertain — operator resolution required, no auto-replay",
+                        now, *ids,
+                    ),
+                )
+                self._conn.execute(
+                    "UPDATE tool_executions SET status=?, error=?, finished_at=? "
+                    f"WHERE run_id IN ({ph}) AND status='reserved'",
+                    (
+                        ToolExecutionStatus.CANCELLED.value,
+                        "process crash before dispatch; reservation released, never "
+                        "executed",
+                        now, *ids,
+                    ),
+                )
 
     # ---- row mapping ----
     @staticmethod
