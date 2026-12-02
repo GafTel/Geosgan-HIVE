@@ -9,12 +9,18 @@ noted), WAL mode, tmpfs/disk per CI runner.
 from __future__ import annotations
 
 import os
-import resource
 import threading
 import time
 from datetime import UTC, datetime
 
+import pytest
+
 from geosgan_hive.checkpoints import CheckpointStore
+
+try:  # POSIX only; Windows skips the RSS assertions
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None
 from geosgan_hive.memory import MemoryActorContext, Principal
 from geosgan_hive.memory.store import MemoryLimits, MemoryStore
 
@@ -32,6 +38,8 @@ MAX_FTS_OVERHEAD_FACTOR = 5.0
 
 
 def _rss_mb() -> float:
+    if resource is None:  # pragma: no cover - Windows
+        return float("nan")
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
@@ -127,6 +135,8 @@ def test_fts_index_maintenance_cost(tmp_path):
 
 
 def test_peak_and_idle_rss(tmp_path):
+    if resource is None:  # pragma: no cover - Windows
+        pytest.skip("resource module unavailable on this platform")
     cp, ms, _ = _mk(tmp_path, "rss.db")
     rss_before = _rss_mb()
     for i in range(5000):

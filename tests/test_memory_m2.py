@@ -365,9 +365,16 @@ def test_backup_no_silent_overwrite_and_bounded_pruning(tmp_path):
     p = str(tmp_path / "x.db")
     CheckpointStore(p)
     bdir = tmp_path / "b"
-    r1 = backup_database(p, bdir, label="same")
-    with pytest.raises(BackupError, match="no overwrite"):
-        backup_database(p, bdir, label="same")  # same second+pid+label -> same name
+    import geosgan_hive.memory.backup as bmod
+    # deterministic: fixed stamp for BOTH calls -> identical generated name
+    real_strftime = bmod.time.strftime
+    bmod.time.strftime = lambda fmt, tt: "20260101T000000"
+    try:
+        r1 = backup_database(p, bdir, label="same")
+        with pytest.raises(BackupError, match="no overwrite"):
+            backup_database(p, bdir, label="same")  # same stamp+pid+label -> same name
+    finally:
+        bmod.time.strftime = real_strftime
     # bounded pruning: 3 backups with max_backups=2 prunes the oldest AND reports it
     r2 = backup_database(p, bdir, label="b2")
     time.sleep(0.01)
