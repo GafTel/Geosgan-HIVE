@@ -55,8 +55,20 @@ _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 #: query parameter names whose values are NEVER persisted
 _SENSITIVE_PARAM = re.compile(
-    r"(key|token|secret|password|passwd|sig|signature|auth|credential|session|cookie)",
+    # M6-A: mailto/email added — e.g. the Crossref polite-pool address is PII
+    # and must never be persisted in a source locator
+    r"(key|token|secret|password|passwd|sig|signature|auth|credential|session|cookie"
+    r"|mailto|email)",
     re.IGNORECASE,
+)
+
+#: same names, but matching name=value ANYWHERE (nested URLs in param values,
+# including percent-encoded "=" as %3D inside a nested URL)
+_SENSITIVE_PARAM_VALUE = re.compile(
+    # no \b: percent-encoded contexts (%3Ftoken%3D...) have no word boundary;
+    # over-redaction is safe (privacy-first), under-redaction is not
+    r"(?i)(key|token|secret|password|passwd|sig|signature|auth|credential|session"
+    r"|cookie|mailto|email)(?:=|%3d)([^&\s\"'<>]*)"
 )
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -129,6 +141,10 @@ def sanitize_locator(locator: str) -> str:
         fragment = "[REDACTED]" if _SENSITIVE_PARAM.search(parts.fragment or "") \
             else parts.fragment
         cleaned = urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+    # M6-A: nested URLs inside non-sensitive parameter VALUES (e.g.
+    # ?next=https://evil.example/?token=...) must not leak either — redact
+    # sensitive-looking name=value pairs ANYWHERE in the stored locator
+    cleaned = _SENSITIVE_PARAM_VALUE.sub(r"\1=[REDACTED]", cleaned)
     return cleaned[:MAX_LOCATOR_CHARS]
 
 
@@ -539,6 +555,14 @@ class SourceRegistry:
             parts.append(f"attribution={d['attribution']}")
         if d["origin_kind"] == OriginKind.OFFLINE_FIXTURE.value:
             parts.append("origin=offline_fixture(not production retrieval)")
+        # M6-A: loopback-fixture API retrievals must be visibly distinguishable
+        # from genuine external retrieval in EVERY citation path
+        try:
+            prov = json.loads(d.get("provenance_json") or "{}")
+        except (ValueError, TypeError):
+            prov = {}
+        if prov.get("offline_loopback_fixture"):
+            parts.append("origin=offline-loopback-fixture(not production retrieval)")
         parts.append("(provenance only — not factual verification)")
         text = " ".join(parts)
         if max_chars > 0:

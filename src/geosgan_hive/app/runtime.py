@@ -1,0 +1,227 @@
+"""M6 runtime: the application API is a thin facade over the EXISTING engines —
+CheckpointStore, ToolGateway/ToolPolicy (via build_tool_gateway), ApprovalManager,
+SourceRegistry, UsageTracker, supervisor/orchestrator (build_team). No parallel
+supervisor, execution engine, authorization engine, approval manager or
+persistence system exists here.
+
+Run execution happens in a bounded worker pool (one process; sequential execution
+remains supported by the orchestrator). Client disconnect never cancels or
+restarts a run: submission is durable (store) and execution continues; cancel is
+explicit only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..agent_config import HiveConfig
+from ..approvals import ApprovalManager
+from ..checkpoints import CheckpointStore
+from ..sources import SourceRegistry
+from ..tool_factory import build_tool_gateway
+from ..usage import UsageTracker
+from .config import ApiServerConfig
+from .security import Authenticator, RateLimiter, token_digest
+
+
+#: canonical digest of an idempotent submission payload (identity is bound by
+#: the caller; the digest covers ONLY the canonical request body)
+def submission_digest(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+@dataclass
+class ApiRuntime:
+    """Shared state for the /v1 API. `llm_gateway` is injectable so offline
+    tests/demos can bind scripted fake LLMs; production wires ModelGateway."""
+
+    hive_config: HiveConfig
+    store: CheckpointStore
+    llm_gateway: Any
+    server_config: ApiServerConfig
+    tracker: UsageTracker = field(default_factory=UsageTracker)
+    approval_manager: ApprovalManager | None = None
+    tool_gateway: Any = None
+    source_registry: Any = None
+    sandbox: Any = None
+    #: offline-test hook: agent name -> scripted LLM (FakeLLM). None in prod.
+    llm_factory: Callable[[str], Any] | None = None
+    authenticator: Authenticator | None = None
+    rate_limiter: RateLimiter | None = None
+    _executor: ThreadPoolExecutor | None = None
+    _pending: threading.Semaphore | None = None
+    _runs_lock: threading.Lock = field(default_factory=threading.Lock)
+    _active: dict[str, Any] = field(default_factory=dict)   # run_id -> Future
+    _cancel_events: dict[str, threading.Event] = field(default_factory=dict)
+    _streams: set[str] = field(default_factory=set)
+    _streams_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -> None:
+        if self.approval_manager is None:
+            self.approval_manager = ApprovalManager(self.store)
+        if self.tool_gateway is None:
+            self.tool_gateway = build_tool_gateway(
+                self.hive_config, store=self.store,
+                approval_manager=self.approval_manager,
+                lease_lookup=self.store.get)
+        if self.source_registry is None:
+            self.source_registry = SourceRegistry(self.store)
+        if self.sandbox is None:
+            from ..tool_factory import build_tool_catalog
+            _catalog, self.sandbox = build_tool_catalog(self.hive_config)
+        if self.authenticator is None:
+            tokens = self.server_config.load_tokens()
+            self.authenticator = Authenticator(tokens)
+            # persist ONLY digests (role + digest), never raw tokens
+            for key, tok in tokens.items():
+                role = "operator" if key == "operator" else "client"
+                self.store.meta_put(f"apitoken:{token_digest(tok)}",
+                                    json.dumps({"role": role}))
+        if self.rate_limiter is None:
+            self.rate_limiter = RateLimiter(self.server_config.rate_limit_per_minute)
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.server_config.max_concurrent_runs,
+            thread_name_prefix="hive-run")
+        self._pending = threading.Semaphore(self.server_config.max_pending_runs)
+
+    # ---- run ownership -------------------------------------------------------
+
+    def set_owner(self, run_id: str, auth) -> None:
+        self.store.set_run_owner(run_id, auth.raw_digest)
+
+    def can_access_run(self, run_id: str, auth) -> bool:
+        """Object-level authorization: operators access everything; clients only
+        runs they created. Run ids are identifiers, not credentials."""
+        if auth.is_operator:
+            return True
+        return self.store.get_run_owner(run_id) == auth.raw_digest
+
+    # ---- idempotent submission -------------------------------------------------
+
+    def claim_submission(self, auth, idem_key: str, body: bytes,
+                         run_id: str) -> tuple[str, str | None]:
+        """Returns ("created"|"replay"|"conflict", run_id). Durable across
+        restarts via the meta table (schema v13); concurrent duplicates are
+        atomic under the store lock. The caller generates run_id first; on
+        "replay" the ORIGINAL run_id is returned and the new one is discarded."""
+        return self.store.idem_claim(identity=auth.raw_digest, key=idem_key,
+                                     digest=submission_digest(body), run_id=run_id)
+
+    # ---- execution ---------------------------------------------------------------
+
+    def submit_run(self, *, run_id: str, task: str, agent: str | None,
+                   auth) -> None:
+        """Record ownership (durable meta) and enqueue execution. The run row
+        itself is created by the orchestrator (supervisor.run) inside the
+        worker — the idempotency claim + ownership record are already durable
+        before that, so a crash between claim and execution never duplicates."""
+        self.set_owner(run_id, auth)
+        ev = threading.Event()
+        with self._runs_lock:
+            self._cancel_events[run_id] = ev
+        if not self._pending.acquire(blocking=False):
+            raise RuntimeError("run queue full — try later")
+
+        def work():
+            try:
+                self._execute_run(run_id, task, agent, ev)
+            finally:
+                self._pending.release()
+                with self._runs_lock:
+                    self._active.pop(run_id, None)
+                    self._cancel_events.pop(run_id, None)
+
+        with self._runs_lock:
+            fut = self._executor.submit(work)
+            self._active[run_id] = fut
+
+    def _execute_run(self, run_id: str, task: str, agent: str | None,
+                     cancel_ev: threading.Event) -> None:
+        from ..factory import build_team
+
+        # M7-B: queued-run cancellation — a cancel that arrived before the run
+        # row existed is durably marked; the worker creates the run straight
+        # into CANCELLED and never executes it (no silent execution after cancel)
+        if self.store.meta_get(f"cancelreq:{run_id}"):
+            try:
+                self.store.create_run(run_id=run_id, owner="api:cancelled",
+                                      task=task, agent=agent or "supervisor",
+                                      model=self.hive_config.supervisor.model)
+                self.store.cancel(run_id, reason="cancelled while queued (via API)")
+            except Exception:
+                pass
+            return
+        try:
+            supervisor, agents = build_team(
+                self.hive_config, self.llm_gateway, self.tracker,
+                checkpoint_store=self.store)
+            if self.llm_factory is not None:  # offline test/demo hook
+                supervisor.llm = self.llm_factory("supervisor")
+                for name, a in agents.items():
+                    a.llm = self.llm_factory(name)
+            supervisor.run(task, run_id=run_id)
+        except sqlite3.IntegrityError:
+            # M7-A1: run row already exists -> another runtime instance/process
+            # owns this execution (atomic create_run fencing). Never touch its
+            # state, never replay.
+            return
+        except Exception as exc:  # belt-and-braces: mark failed, never leak internals
+            try:
+                row = self.store.get(run_id)
+                if row is not None and row.state == "running":
+                    self.store._conn.execute(
+                        "UPDATE runs SET state='failed', error=?, updated_at=? "
+                        "WHERE run_id=?", ("run failed (details in server log)",
+                                          self.store.now_iso(), run_id))
+                    self.store._conn.commit()
+            except Exception:
+                pass
+            print(f"[hive-api] run {run_id} failed: {type(exc).__name__}", flush=True)
+
+    def request_cancel(self, run_id: str) -> bool:
+        """Explicit cancellation only. Durable for queued runs (marker checked
+        by the worker before creation/execution) and immediate for running
+        ones (store CANCELLED + in-flight event). Never restarts or duplicates."""
+        self.store.meta_put(f"cancelreq:{run_id}", "1")
+        ev = self._cancel_events.get(run_id)
+        if ev is not None:
+            ev.set()
+        try:
+            self.store.cancel(run_id, reason="cancelled via API")
+        except Exception:
+            return True  # queued run: the durable marker covers it
+        return True
+
+    # ---- bounded SSE stream registry -------------------------------------------
+
+    def try_acquire_stream(self) -> str | None:
+        """Returns a stream token, or None when the concurrent-stream cap is
+        reached (bounded, per-client queues are never created)."""
+        with self._streams_lock:
+            if len(self._streams) >= self.server_config.max_concurrent_streams:
+                return None
+            token = uuid.uuid4().hex
+            self._streams.add(token)
+            return token
+
+    def release_stream(self, token: str) -> None:
+        with self._streams_lock:
+            self._streams.discard(token)
+
+    def shutdown(self) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=False)
+
+
+def build_runtime(*, hive_config: HiveConfig, store: CheckpointStore, llm_gateway: Any,
+                  server_config: ApiServerConfig, **kw) -> ApiRuntime:
+    return ApiRuntime(hive_config=hive_config, store=store, llm_gateway=llm_gateway,
+                      server_config=server_config, **kw)

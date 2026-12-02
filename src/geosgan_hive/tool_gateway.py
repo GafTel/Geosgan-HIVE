@@ -46,13 +46,21 @@ def redact_secrets(text: str) -> str:
 @dataclass
 class ToolExecutionContext:
     """TRUSTED runtime identity for one tool call. run_id/task_id/agent/request_id
-    always originate from the runtime — never from model-generated arguments."""
+    always originate from the runtime — never from model-generated arguments.
+    `approval_id` is set by the gateway itself after the atomic
+    consume-approval + ledger-start (M4); adapters may read it to prove a
+    consumed approval — it can never be supplied by the caller as authorization."""
 
     agent: str
     run_id: str | None = None
     task_id: str | None = None
     request_id: str = field(default_factory=lambda: uuid4().hex)
     created_at: str = field(default_factory=utcnow)
+    approval_id: str | None = None
+    #: M6-A: set by the gateway itself alongside approval_id, so MCP dispatch
+    #: can be bound to the EXACT ledger execution identifier (never caller-set
+    #: as authorization — overwritten on every gateway entry point)
+    execution_id: str | None = None
 
 
 @dataclass
@@ -353,6 +361,7 @@ class ToolGateway:
     def execute(self, tool: str, args: Any, *, ctx: ToolExecutionContext,
                 run_context: RunContext | None = None) -> ToolResult:
         execution_id = uuid4().hex
+        ctx.execution_id = execution_id  # M6-A: gateway-set, never caller-authoritative
         started = time.perf_counter()
         reg = None
         run_row = None
@@ -378,6 +387,12 @@ class ToolGateway:
                     spec, ctx, validated, reg.adapter, run_context, self._sleep
                 )
                 self._start_execution(spec, ctx, execution_id, validated, req, run_row)
+                # M4/M6-A: the consumed approval id and the exact execution id are
+                # set by the gateway ONLY after the atomic consume+ledger-start;
+                # adapters forward them so the MCP manager can re-verify the
+                # binding at dispatch and prevent repeated physical dispatch.
+                ctx.approval_id = req.approval_id
+                ctx.execution_id = execution_id
             else:
                 run_row = self._run_lease(ctx)
                 self._ledger_start(spec, ctx, run_context, execution_id, validated,
@@ -458,6 +473,7 @@ class ToolGateway:
     async def aexecute(self, tool: str, args: Any, *, ctx: ToolExecutionContext,
                        run_context: RunContext | None = None) -> ToolResult:
         execution_id = uuid4().hex
+        ctx.execution_id = execution_id  # M6-A: gateway-set, never caller-authoritative
         started = time.perf_counter()
         reg = None
         run_row = None
@@ -484,6 +500,9 @@ class ToolGateway:
                     spec, ctx, validated, reg.adapter, run_context
                 )
                 self._start_execution(spec, ctx, execution_id, validated, req, run_row)
+                # M6-A: see execute() — gateway-set consumed approval + execution ids
+                ctx.approval_id = req.approval_id
+                ctx.execution_id = execution_id
             else:
                 run_row = self._run_lease(ctx)
                 self._ledger_start(spec, ctx, run_context, execution_id, validated,

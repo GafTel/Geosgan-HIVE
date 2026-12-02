@@ -79,6 +79,13 @@ cp .env.example .env   # add only the provider keys you actually use
 # (pypdf, python-docx, openpyxl, reportlab, defusedxml - all free, local, lazy).
 # Without this extra the core package installs and runs fully offline.
 pip install -e ".[docs]"
+# Optional (v0.9.0 MCP & API Engine), exact-pinned, lazy-loaded; core works
+# without them:
+#   mcp  - official MCP Python SDK (mcp==1.30.0) for the EXPERIMENTAL MCP client
+#   api  - FastAPI + Uvicorn (fastapi==0.165.0, uvicorn==0.55.0) for the local
+#          application API server (/v1, loopback only, bearer-token auth)
+pip install -e ".[mcp]"    # experimental MCP client only; production dispatch blocked
+pip install -e ".[api]"    # local application API (see docs/release-0.9.0.md)
 ```
 
 ## Usage
@@ -826,6 +833,36 @@ zero-cost paths. Outside zero-cost mode, legacy semantics are preserved.
 - Windows CI skips 18 POSIX-only tests (documented platform-specific skips).
 - No real model-quality ranking has been established; evidence-based routing
   stays unavailable until genuinely trusted measurements exist.
+
+## Phase 7: MCP & API ENGINE (v0.9.0, release candidate)
+
+**v0.9.0 release notes (candidate).** Built on v0.8.0; schema v13 unchanged; no
+new runtime dependencies for the core; zero-cost gate unchanged
+(`ZERO_COST_RELEASE_LOCAL_PROVIDERS = ("ollama",)`).
+
+- Experimental MCP client/gateway (optional `mcp` extra, `mcp==1.30.0` exact
+  pin, protocol 2025-06-18): secure streamable-HTTP + Linux-only experimental
+  stdio, capability binding with digests, durable single-use human approvals
+  for mutating operations, lease fencing, durable budgets, atomic
+  single-dispatch CAS, crash recovery to UNKNOWN (never auto-replayed).
+  **Production MCP dispatch and arbitrary stdio activation remain BLOCKED.**
+- External API consolidation: the five existing read-only providers
+  (Wikimedia, Crossref, GitHub, World Bank, Open-Meteo) now register durable,
+  metadata-only provenance (source registry) with credential/PII-redaction of
+  locators; offline fixtures are explicitly flagged in citations.
+- Secure local application API (optional `api` extra): `GET /v1/health`,
+  `/v1/ready`, `/v1/capabilities`, `POST /v1/runs` (idempotent), run
+  status/events/bounded SSE/cancel, suspended-run inspection + operator
+  recovery, operator-only approval decisions, run-scoped sources/citations/
+  artifact downloads (sha256-verified), usage summaries. Loopback-only bind,
+  bearer tokens (only digests persisted), operator vs client roles, run-level
+  object authorization, strict Host/Origin checks, size/rate/concurrency
+  limits, redacted errors. Start locally with token env vars — see
+  `docs/release-0.9.0.md`. Interactive docs are disabled by default; no remote
+  hosting in this release. Windows: filesystem sandbox fails closed (documented).
+- 16 offline demos (incl. `examples/demo_app_api.py`), 1165-test Linux CI
+  baseline + 1034-pass Windows job. See `docs/mcp-api-engine-m*.md` and
+  `docs/release-0.9.0.md`.
 
 ## Phase 6: WEB & DOCUMENT ENGINE (v0.8.0)
 

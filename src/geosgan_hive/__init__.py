@@ -162,6 +162,81 @@ from .http_client import (
     validate_destination,
 )
 from .llm import AsyncLLMClient, FakeLLM, LLMClient
+from .mcp_args import (
+    McpArgsError,
+    validate_tool_args,
+)
+from .mcp_client import (
+    MCP_PROTOCOL_REVISION,
+    REMOTE_DISPATCH_ENABLED,
+    SDK_PINNED_VERSION,
+    McpClientError,
+    McpDispatchError,
+    McpProtocolError,
+    McpSession,
+    McpSessionManager,
+    check_sdk,
+)
+from .mcp_config import (
+    MAX_MCP_CONFIG_BYTES,
+    MAX_SERVERS,
+    MAX_TOOLS_PER_SERVER,
+    SUPPORTED_PROTOCOL_REVISION,
+    McpConfig,
+    McpCostClass,
+    McpHttpTransport,
+    McpServerConfig,
+    McpSideEffect,
+    McpStdioTransport,
+    McpToolPolicy,
+    McpTransport,
+    load_mcp_config_file,
+)
+from .mcp_contracts import (
+    POLICY_VERSION,
+    SUPPORTED_PROTOCOL_REVISIONS,
+    DispatchClass,
+    DispatchDecision,
+    McpContractError,
+    McpSchemaError,
+    McpUnavailableError,
+    ToolCapability,
+    dispatch_decision,
+    effective_cost_class,
+    effective_requires_approval,
+    namespaced_tool_name,
+    server_identity_digest,
+    transport_identity,
+    validate_input_schema,
+)
+from .mcp_registry import (
+    MCP_TOOL_PREFIX,
+    McpRegistry,
+    McpRegistryError,
+    McpServerEntry,
+)
+from .mcp_stdio import (
+    McpStdioError,
+    StdioProcess,
+    check_executable,
+    stdio_transport,
+)
+from .mcp_tools import (
+    MCP_TOOL_CATEGORY,
+    UNTRUSTED_MCP_OUTPUT,
+    McpToolAdapter,
+    make_mcp_approval_verifier,
+    make_mcp_dispatch_marker,
+    register_mcp_tools,
+)
+from .mcp_transport import (
+    HiveMcpHttpTransport,
+    McpSessionState,
+    hive_httpx_client,
+)
+
+# mcp_transport also re-exports the session error under the client namespace
+from .mcp_transport import McpSessionError as McpSessionError
 from .messages import Message
 from .orchestrator import FINISH, OrchestratorResult, Supervisor
 from .outbound import (
@@ -254,7 +329,7 @@ from .web_retrieval import (
     web_tools,
 )
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "AdapterCapabilities",
@@ -329,6 +404,63 @@ __all__ = [
     "html_to_text",
     "parse_web_url",
     "web_tools",
+    "MAX_MCP_CONFIG_BYTES",
+    "MAX_SERVERS",
+    "MAX_TOOLS_PER_SERVER",
+    "MCP_TOOL_PREFIX",
+    "McpConfig",
+    "McpCostClass",
+    "McpHttpTransport",
+    "McpRegistry",
+    "McpRegistryError",
+    "McpServerConfig",
+    "McpServerEntry",
+    "McpSideEffect",
+    "McpStdioTransport",
+    "McpToolPolicy",
+    "McpTransport",
+    "POLICY_VERSION",
+    "SUPPORTED_PROTOCOL_REVISION",
+    "SUPPORTED_PROTOCOL_REVISIONS",
+    "DispatchClass",
+    "DispatchDecision",
+    "McpContractError",
+    "McpSchemaError",
+    "ToolCapability",
+    "dispatch_decision",
+    "effective_cost_class",
+    "effective_requires_approval",
+    "load_mcp_config_file",
+    "namespaced_tool_name",
+    "server_identity_digest",
+    "transport_identity",
+    "validate_input_schema",
+    "MCP_PROTOCOL_REVISION",
+    "REMOTE_DISPATCH_ENABLED",
+    "SDK_PINNED_VERSION",
+    "McpArgsError",
+    "McpClientError",
+    "McpDispatchError",
+    "McpProtocolError",
+    "McpSession",
+    "McpSessionError",
+    "McpSessionManager",
+    "McpSessionState",
+    "McpStdioError",
+    "McpUnavailableError",
+    "HiveMcpHttpTransport",
+    "StdioProcess",
+    "check_executable",
+    "check_sdk",
+    "hive_httpx_client",
+    "MCP_TOOL_CATEGORY",
+    "UNTRUSTED_MCP_OUTPUT",
+    "McpToolAdapter",
+    "make_mcp_approval_verifier",
+    "make_mcp_dispatch_marker",
+    "register_mcp_tools",
+    "stdio_transport",
+    "validate_tool_args",
     "RoutingMode",
     "RoutingPolicy",
     "RoutingWeights",

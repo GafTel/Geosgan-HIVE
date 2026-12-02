@@ -972,9 +972,19 @@ class CheckpointStore:
     def _recover_crashed(self) -> None:
         """Crash recovery at open: RUNNING with a stale/absent lease means the owning
         process died -> FAILED with a diagnostic. WAITING rows only get their stale
-        lease cleared (they stay eligible for the recovery worker)."""
+        lease cleared (they stay eligible for the recovery worker).
+
+        M6-A: tool_executions rows of crashed runs that were in-flight
+        (`started` / `mcp_dispatched` — the physical call may or may not have
+        happened) become UNKNOWN: conservative, operator-resolvable, and NEVER
+        auto-replayed. Rows only `reserved` (never dispatched) become CANCELLED."""
         now = self.now_iso()
         with self._lock, self._conn:
+            crashed = self._conn.execute(
+                "SELECT run_id FROM runs WHERE state=? AND (lease_owner IS NULL OR "
+                "lease_expires_at <= ?)",
+                (ExecutionState.RUNNING.value, now),
+            ).fetchall()
             self._conn.execute(
                 "UPDATE runs SET state=?, error=?, lease_owner=NULL, lease_expires_at=NULL, "
                 "updated_at=? WHERE state=? AND (lease_owner IS NULL OR lease_expires_at <= ?)",
@@ -997,6 +1007,31 @@ class CheckpointStore:
                     now,
                 ),
             )
+            # M6-A: conservative uncertain outcomes for in-flight tool executions of
+            # crashed runs; reserved-but-never-dispatched rows are cleanly cancelled
+            if crashed:
+                ids = [r["run_id"] for r in crashed]
+                ph = ",".join("?" for _ in ids)
+                self._conn.execute(
+                    "UPDATE tool_executions SET status=?, error=?, finished_at=? "
+                    f"WHERE run_id IN ({ph}) AND status IN ('started', 'mcp_dispatched')",
+                    (
+                        ToolExecutionStatus.UNKNOWN.value,
+                        "process crash detected while execution in flight; outcome "
+                        "uncertain — operator resolution required, no auto-replay",
+                        now, *ids,
+                    ),
+                )
+                self._conn.execute(
+                    "UPDATE tool_executions SET status=?, error=?, finished_at=? "
+                    f"WHERE run_id IN ({ph}) AND status='reserved'",
+                    (
+                        ToolExecutionStatus.CANCELLED.value,
+                        "process crash before dispatch; reservation released, never "
+                        "executed",
+                        now, *ids,
+                    ),
+                )
 
     # ---- row mapping ----
     @staticmethod
@@ -1610,6 +1645,69 @@ class CheckpointStore:
                     "error=?, output_bytes=? WHERE execution_id=?",
                     (status, now, result_sha256, error, output_bytes, execution_id),
                 )
+            return cur.rowcount == 1
+
+    # ---- meta kv + M6 application-API helpers (schema v13 `meta` table) -------
+
+    def meta_get(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def meta_put(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def idem_claim(self, *, identity: str, key: str, digest: str,
+                   run_id: str) -> tuple[str, str | None]:
+        """M6-G: durable idempotent task submission, atomic under the store lock.
+        Returns ("created", run_id) on first claim, ("replay", run_id) when the
+        SAME identity+key+canonical digest is resubmitted (same run returned,
+        never a duplicate execution), and ("conflict", None) when the key is
+        reused with a DIFFERENT payload (rejected). Survives restarts (meta
+        table, schema v13)."""
+        mkey = f"idem:{identity}:{key}"
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key=?", (mkey,)).fetchone()
+            if row is not None:
+                try:
+                    rec = json.loads(row["value"])
+                except (ValueError, TypeError):
+                    return "conflict", None
+                if rec.get("digest") == digest:
+                    return "replay", rec.get("run_id")
+                return "conflict", None
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                (mkey, json.dumps({"digest": digest, "run_id": run_id,
+                                   "created_at": self.now_iso()})))
+            return "created", run_id
+
+    def set_run_owner(self, run_id: str, identity: str) -> None:
+        """M6-E: object-level ownership of an API-created run (identity is a
+        token DIGEST, never the raw credential)."""
+        self.meta_put(f"runowner:{run_id}", identity)
+
+    def get_run_owner(self, run_id: str) -> str | None:
+        return self.meta_get(f"runowner:{run_id}")
+
+    def ledger_mark_dispatched(self, execution_id: str, *, approval_id: str) -> bool:
+        """M6-A: atomic compare-and-set `started` -> `mcp_dispatched`, bound to the
+        approval id. Exactly ONE caller wins (rowcount==1) — an approval-gated
+        execution can never authorize a second physical dispatch, even under
+        concurrent or repeated attempts. Pure code change; schema v13 untouched.
+        The gateway's later ledger_finish may still transition the row to a
+        terminal state."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE tool_executions SET status='mcp_dispatched' "
+                "WHERE execution_id=? AND approval_id=? AND status='started'",
+                (execution_id, approval_id),
+            )
             return cur.rowcount == 1
 
     def ledger_get(self, execution_id: str) -> dict[str, Any] | None:

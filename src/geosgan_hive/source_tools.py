@@ -67,6 +67,8 @@ def _summary(d: dict[str, Any]) -> dict[str, Any]:
         "license": d.get("license") or "unknown",
         "attribution": (d.get("attribution") or "")[:200],
         "origin_kind": d.get("origin_kind"),
+        # M6-A: offline loopback fixtures are always visibly flagged in inspection
+        "offline_loopback_fixture": bool(prov.get("offline_loopback_fixture", False)),
         "generated": bool(prov.get("generated", False)),
         "expired": bool(d.get("expired", False)),
         "visibility": d.get("visibility"),
