@@ -9,21 +9,16 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from geosgan_hive import checkpoints
 from geosgan_hive.checkpoints import CheckpointStore
-
-sys.path.insert(0, str(Path(__file__).parent))  # sibling test module helpers
-
-from geosgan_hive.memory import (  # noqa: E402
+from geosgan_hive.memory import (
     BLOCK_FOOTER,
     BLOCK_HEADER,
     MAX_QUERY_BYTES,
@@ -80,10 +75,31 @@ def member_ctx(name="alice", projects=("proj_abcd1234",)):
 # ==================== A1: backup and migration residuals ==========================
 
 
-def test_migration_does_not_proceed_when_requested_backup_fails(tmp_path, monkeypatch):
-    from tests.test_memory_m2 import make_v13_fixture, meta_version
+def _make_v13_fixture(tmp_path, name="legacy.db") -> str:
+    p = str(tmp_path / name)
+    cp = CheckpointStore(p)
+    cp.create_run(run_id="run_legacy1", owner="owner1", task="t", agent="sup", model="fake")
+    cp._conn.execute("INSERT INTO meta (key, value) VALUES ('apitoken:deadbeef', '{}')")
+    cp._conn.commit()
+    cp._conn.execute("UPDATE meta SET value='13' WHERE key='schema_version'")
+    for tbl in ("memories", "memory_revisions", "memory_audit", "memories_fts"):
+        cp._conn.execute(f"DROP TABLE IF EXISTS {tbl}")
+    cp._conn.commit()
+    cp._conn.close()
+    return p
 
-    p = make_v13_fixture(tmp_path)
+
+def _meta_version(path: str) -> str:
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_migration_does_not_proceed_when_requested_backup_fails(tmp_path, monkeypatch):
+    p = _make_v13_fixture(tmp_path)
     import geosgan_hive.memory.backup as bmod
 
     def boom(*a, **k):
@@ -94,7 +110,7 @@ def test_migration_does_not_proceed_when_requested_backup_fails(tmp_path, monkey
     monkeypatch.setattr("geosgan_hive.memory.backup.backup_database", boom)
     with pytest.raises(BackupError):
         CheckpointStore(p, pre_migration_backup_dir=str(tmp_path / "b"))
-    assert meta_version(p) == "13"  # migration did NOT proceed
+    assert _meta_version(p) == "13"  # migration did NOT proceed
     assert "memories" not in {r[0] for r in sqlite3.connect(p).execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
 
