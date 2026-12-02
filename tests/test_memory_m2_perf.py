@@ -28,12 +28,14 @@ NOW = datetime(2026, 3, 3, tzinfo=UTC)
 ALICE = MemoryActorContext.for_principal(Principal(kind="user", name="alice"))
 OP = MemoryActorContext.for_principal(Principal(kind="operator", name="root"))
 
-#: generous ceilings — these guard against pathological regressions, not perf
-MAX_SECONDS_10K_INSERTS = 120.0
-MAX_SECONDS_10K_UPDATES = 120.0
-MAX_SECONDS_SWEEP_10K = 60.0
+#: generous ceilings — these guard against pathological regressions, not perf.
+#: Windows CI fsyncs are much slower, so bounds are wider there.
+_IS_WIN = os.name == "nt"
+MAX_SECONDS_10K_INSERTS = 600.0 if _IS_WIN else 120.0
+MAX_SECONDS_10K_UPDATES = 600.0 if _IS_WIN else 120.0
+MAX_SECONDS_SWEEP_10K = 300.0 if _IS_WIN else 60.0
 MAX_PEAK_RSS_DELTA_MB = 256.0
-MAX_AVG_INSERT_MS = 50.0
+MAX_AVG_INSERT_MS = 50.0 if not _IS_WIN else 200.0
 MAX_FTS_OVERHEAD_FACTOR = 5.0
 
 
