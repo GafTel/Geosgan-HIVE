@@ -19,12 +19,16 @@ isolation from trusted code is claimed.
 
 from __future__ import annotations
 
+import contextvars
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from .contracts import MemoryContractError, Principal
 from .policy import ProjectRoleFn, Role, role_for_principal
+
+#: True only inside for_principal() — the sole trusted constructor
+_CTX_OK: contextvars.ContextVar[bool] = contextvars.ContextVar("_ctx_ok", default=False)
 
 
 class MemoryActorContext(BaseModel):
@@ -35,6 +39,14 @@ class MemoryActorContext(BaseModel):
     principal: Principal
     run_id: str | None = None
     project_role_fn: ProjectRoleFn | None = None
+
+    def __init__(self, **data: Any) -> None:
+        if not _CTX_OK.get():
+            raise MemoryContractError(
+                "MemoryActorContext cannot be constructed directly; "
+                "use MemoryActorContext.for_principal() in trusted runtime code"
+            )
+        super().__init__(**data)
 
     @property
     def role(self) -> Role:
@@ -58,7 +70,13 @@ class MemoryActorContext(BaseModel):
             raise MemoryContractError("principal must be a validated Principal")
         if run_id is not None and (not isinstance(run_id, str) or not run_id):
             raise MemoryContractError("run_id must be a non-empty string or None")
-        return cls(principal=principal, run_id=run_id, project_role_fn=project_role_fn)
+        # trusted construction path: temporarily allow __init__
+        token = _CTX_OK.set(True)
+        try:
+            return cls(principal=principal, run_id=run_id,
+                       project_role_fn=project_role_fn)
+        finally:
+            _CTX_OK.reset(token)
 
     @classmethod
     def model_validate(cls, obj: Any, **kw: Any) -> MemoryActorContext:

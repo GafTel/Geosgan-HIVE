@@ -289,6 +289,16 @@ class TrustedMemoryRecord(BaseModel):
     def _state(cls, v):
         return LifecycleState(v)
 
+    def __init__(self, **data: Any) -> None:
+        # pydantic Model(**data) bypasses the model_validate override — guard
+        # direct construction too; only mint paths set _MINTING
+        if not _MINTING.get():
+            raise MemoryContractError(
+                "TrustedMemoryRecord cannot be constructed from untrusted data; "
+                "use mint_trusted_record() or trusted_record_from_fields()"
+            )
+        super().__init__(**data)
+
     @classmethod
     def model_validate(cls, obj: Any, **kw: Any) -> TrustedMemoryRecord:
         if not _MINTING.get():

@@ -89,7 +89,9 @@ CREATE INDEX IF NOT EXISTS idx_mem_audit_memory ON memory_audit (memory_id);
 #: created only when _fts5_available() — FTS5 is an optional capability
 _MEMORY_FTS_SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    content, memory_id UNINDEXED, tokenize='unicode61'
+    -- remove_diacritics 0: accented forms match exactly (niño != nino),
+    -- consistent with the LIKE fallback (no folding)
+    content, memory_id UNINDEXED, tokenize='unicode61 remove_diacritics 0'
 );
 """
 
@@ -803,6 +805,7 @@ class CheckpointStore:
         lease_ttl_seconds: float = 60.0,
         utcnow: Callable[[], datetime] = lambda: datetime.now(UTC),
         pre_migration_backup_dir: str | None = None,
+        pre_migration_max_backups: int | None = None,
     ) -> None:
         if lease_ttl_seconds <= 0:
             raise ValueError("lease_ttl_seconds must be > 0")
@@ -810,13 +813,15 @@ class CheckpointStore:
         self.persist_mode = PersistMode(persist_mode)
         self.lease_ttl_seconds = float(lease_ttl_seconds)
         self._utcnow = utcnow
-        self._lock = threading.Lock()
+        # RLock: memory retrieval nests lock acquisitions inside one read txn
+        self._lock = threading.RLock()
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         # v0.10.0 M2-C: when configured, a consistent snapshot via the SQLite
         # Backup API is taken BEFORE any forward migration runs (never a raw
         # copy of an active WAL file). Default None = no implicit backup.
         self._pre_migration_backup_dir = pre_migration_backup_dir
+        self._pre_migration_max_backups = pre_migration_max_backups
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
@@ -859,12 +864,15 @@ class CheckpointStore:
                         "incompatible store"
                     )
                 if v < SCHEMA_VERSION and self._pre_migration_backup_dir:
-                    # safe pre-migration snapshot; fails closed on error BEFORE
-                    # the transaction mutates anything durable
+                    # safe pre-migration snapshot; if the requested backup FAILS
+                    # the migration does NOT proceed (fail closed before any
+                    # durable change). Pruning requires the explicit
+                    # pre_migration_max_backups policy (default None = keep all).
                     self._conn.execute("ROLLBACK")
                     from .memory.backup import backup_database
 
-                    backup_database(self.path, self._pre_migration_backup_dir)
+                    backup_database(self.path, self._pre_migration_backup_dir,
+                                    max_backups=self._pre_migration_max_backups)
                     self._conn.execute("BEGIN IMMEDIATE")
                 while v < SCHEMA_VERSION:  # versioned forward migrations only
                     if v == 3:

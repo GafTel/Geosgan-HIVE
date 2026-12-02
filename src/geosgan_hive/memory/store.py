@@ -63,7 +63,7 @@ from .lifecycle import (
     prepare_update,
     validate_transition,
 )
-from .policy import MemoryPermission, MemoryPolicy
+from .policy import MemoryPermission, MemoryPolicy, Role
 
 
 class MemoryError(RuntimeError):
@@ -148,7 +148,8 @@ class MemoryStore:
         self._clock = clock
         self._limits = limits or MemoryLimits()
         self._policy = MemoryPolicy()
-        self._lock = threading.Lock()  # replaced by store._lock when store= is used
+        # RLock: nested acquisitions inside one txn; shared with store= if given
+        self._lock = threading.RLock()
         self.enabled = bool(enabled)
         if store is not None and path is not None:
             raise ValueError("pass either path or store, not both")
@@ -223,6 +224,19 @@ class MemoryStore:
             raise MemoryDisabledError(
                 "memory engine is disabled by default; enable it explicitly"
             )
+
+    @contextmanager
+    def _read_txn(self) -> Iterator[sqlite3.Connection]:
+        """One consistent read snapshot (BEGIN DEFERRED) for retrieval; never
+        takes the write lock, so concurrent writers are not blocked."""
+        with self._lock:
+            self._conn.execute("BEGIN DEFERRED")
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     @contextmanager
     def _txn(self) -> Iterator[sqlite3.Connection]:
@@ -316,62 +330,119 @@ class MemoryStore:
             conn.execute("DELETE FROM memories_fts WHERE memory_id=?", (memory_id,))
 
     def index_consistency(self) -> dict[str, int]:
-        """Compare base-table indexed rows vs FTS rows (diagnostic only)."""
+        """Compare base-table indexed rows vs FTS rows, INCLUDING orphan index
+        rows (FTS rows whose base record is not active/retrievable/content) —
+        stale rows must be detectable in both directions (diagnostic only)."""
         with self._lock:
             base = self._conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE state='active' AND retrievable=1 "
                 "AND content IS NOT NULL"
             ).fetchone()[0]
             if not self._fts:
-                return {"base_indexed": base, "fts_indexed": -1, "consistent": -1}
+                return {"base_indexed": base, "fts_indexed": -1, "orphans": -1,
+                        "consistent": -1}
             fts = self._conn.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0]
-            return {"base_indexed": base, "fts_indexed": fts, "consistent": int(base == fts)}
+            orphans = self._conn.execute(
+                "SELECT COUNT(*) FROM memories_fts f WHERE NOT EXISTS ("
+                "SELECT 1 FROM memories m WHERE m.memory_id=f.memory_id "
+                "AND m.state='active' AND m.retrievable=1 AND m.content IS NOT NULL)"
+            ).fetchone()[0]
+            return {"base_indexed": base, "fts_indexed": fts, "orphans": orphans,
+                    "consistent": int(base == fts and orphans == 0)}
 
-    def rebuild_index(self, *, batch: int = 1000) -> int:
-        """Rebuild the FTS index from the base table in bounded batches.
-        Maintenance operation; never runs in the background."""
+    def rebuild_index(self, ctx: MemoryActorContext, *, batch: int = 1000) -> int:
+        """Rebuild the FTS index from the base table. OPERATOR-ONLY (explicit
+        authorization); one atomic transaction, so an interruption rolls back
+        completely (no partial index); batches only bound the in-memory row
+        fetch, not durability. Never runs in the background."""
         self._check_enabled()
+        if not isinstance(ctx, MemoryActorContext) or ctx.role is not Role.OPERATOR:
+            raise MemoryDeniedError("policy_denied", "index rebuild is operator-only")
         if not self._fts:
             raise MemoryError("FTS5 not enabled in this runtime/store")
-        total = 0
         with self._txn() as conn:
+            self._audit(conn, ctx, MemoryPermission.CONSOLIDATE,
+                        MemoryAuditOutcome.ALLOWED, "rebuild_index")
             conn.execute("DELETE FROM memories_fts")
+            total = 0
             rows = conn.execute(
                 "SELECT memory_id, content FROM memories WHERE state='active' "
                 "AND retrievable=1 AND content IS NOT NULL"
             ).fetchall()
             for i in range(0, len(rows), batch):
-                for r in rows[i:i + batch]:
-                    conn.execute(
-                        "INSERT INTO memories_fts (content, memory_id) VALUES (?, ?)",
-                        (r["content"], r["memory_id"]),
-                    )
+                self._fts_insert_many(conn, rows[i:i + batch])
                 total += len(rows[i:i + batch])
         return total
 
+    def _fts_insert_many(self, conn: sqlite3.Connection, rows: list) -> None:
+        for r in rows:
+            conn.execute(
+                "INSERT INTO memories_fts (content, memory_id) VALUES (?, ?)",
+                (r["content"], r["memory_id"]),
+            )
+
+    def ensure_index_consistent(self, ctx: MemoryActorContext) -> bool:
+        """Repair the index before trusted retrieval: if FTS is enabled and
+        drift is detected (missing or orphan rows), rebuild atomically.
+        Returns True when the index was consistent (or FTS is off)."""
+        c = self.index_consistency()
+        if c["consistent"] in (1, -1):
+            return True
+        self.rebuild_index(ctx)
+        return self.index_consistency()["consistent"] == 1
+
     # ---- quota (atomic, inside the write transaction) ---------------------------
+
+    # M3-A4: quota counters live in the EXISTING meta table (no schema change)
+    # and are updated in the SAME transaction as the write, so limit checks are
+    # O(1) instead of scanning all of the owner's rows per insert (this was the
+    # cause of the M2 10k-insert latency increase).
+    @staticmethod
+    def _meta_key(kind: str, scope: str) -> str:
+        return f"mem_{kind}:{scope}"
+
+    @staticmethod
+    def _bump_meta(conn: sqlite3.Connection, key: str, delta: int) -> None:
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+?",
+            (key, str(delta), str(delta)),
+        )
+
+    @staticmethod
+    def _meta_int(conn: sqlite3.Connection, key: str) -> int:
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        try:
+            return int(row["value"]) if row else 0
+        except (TypeError, ValueError):
+            return 0  # corrupted counter: fail safe toward the limit check below
 
     def _enforce_limits(self, conn: sqlite3.Connection, owner: str,
                         project_id: str | None, content_bytes: int) -> None:
         lim = self._limits
-        g = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        g = self._meta_int(conn, self._meta_key("count", "global"))
         if g + 1 > lim.max_records_global:
             raise MemoryQuotaError("global record limit reached")
-        o = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(length(CAST(content AS BLOB))),0) "
-            "FROM memories WHERE owner=?", (owner,)
-        ).fetchone()
-        if o[0] + 1 > lim.max_records_per_owner:
+        oc = self._meta_int(conn, self._meta_key("count", owner))
+        if oc + 1 > lim.max_records_per_owner:
             raise MemoryQuotaError("per-owner record limit reached")
-        if o[1] + content_bytes > lim.max_bytes_per_owner:
+        ob = self._meta_int(conn, self._meta_key("bytes", owner))
+        if ob + content_bytes > lim.max_bytes_per_owner:
             raise MemoryQuotaError("per-owner byte limit reached")
         if project_id is not None and project_id != "global":
-            p = conn.execute(
-                "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM memories "
-                "WHERE project_id=?", (project_id,)
-            ).fetchone()[0]
-            if p + content_bytes > lim.max_bytes_per_project:
+            pb = self._meta_int(conn, self._meta_key("bytes", f"project:{project_id}"))
+            if pb + content_bytes > lim.max_bytes_per_project:
                 raise MemoryQuotaError("per-project byte limit reached")
+
+    def _apply_quota_delta(self, conn: sqlite3.Connection, *, owner: str,
+                           project_id: str | None, content_bytes: int,
+                           records: int) -> None:
+        self._bump_meta(conn, self._meta_key("count", "global"), records)
+        self._bump_meta(conn, self._meta_key("count", owner), records)
+        self._bump_meta(conn, self._meta_key("bytes", owner), content_bytes)
+        if project_id is not None and project_id != "global":
+            self._bump_meta(conn, self._meta_key("bytes", f"project:{project_id}"),
+                            content_bytes)
 
     # ---- policy gate -------------------------------------------------------------
 
@@ -423,17 +494,26 @@ class MemoryStore:
             except ValidationError as e:
                 with self._txn() as conn:
                     self._audit(conn, ctx, MemoryPermission.CREATE,
-                                MemoryAuditOutcome.VALIDATION_FAILED, "invalid_input",
-                                detail=str(e)[:512])
+                                MemoryAuditOutcome.VALIDATION_FAILED, "invalid_input")
                 raise MemoryValidationError("invalid memory input") from e
         if not isinstance(inp, MemoryRecordInput):
             raise MemoryValidationError("inp must be MemoryRecordInput or dict")
         if inp.content and _contains_secret(inp.content):
             with self._txn() as conn:
                 self._audit(conn, ctx, MemoryPermission.CREATE,
-                            MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused",
-                            detail="content matches a known credential shape")
+                            MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused")
             raise MemoryValidationError("credential-shaped content is refused")
+        if inp.source_ref is not None:
+            with self._lock:
+                ok = self._conn.execute(
+                    "SELECT 1 FROM sources WHERE source_id=?", (inp.source_ref,)
+                ).fetchone() is not None
+            if not ok:
+                # a source reference must resolve inside the registry; it is a
+                # provenance pointer only and is NEVER resolved across
+                # ownership/project boundaries by retrieval
+                raise MemoryValidationError(
+                    f"source_ref {inp.source_ref!r} not in the source registry")
         actor = ctx.principal
         if origin is None:
             origin = (MemoryOrigin.USER if actor.kind in ("user", "client")
@@ -452,16 +532,17 @@ class MemoryStore:
                 )
             except (ValueError, MemoryContractError) as e:
                 self._audit(conn, ctx, MemoryPermission.CREATE,
-                            MemoryAuditOutcome.VALIDATION_FAILED, "mint_refused",
-                            detail=str(e)[:512])
+                            MemoryAuditOutcome.VALIDATION_FAILED, "mint_refused")
                 raise MemoryValidationError(str(e)) from e
             try:
                 self._enforce_limits(conn, rec.owner, rec.project_id, content_bytes)
-            except MemoryQuotaError as e:
+            except MemoryQuotaError:
                 self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.DENIED,
-                            "quota_exceeded", detail=str(e))
+                            "quota_exceeded")
                 raise
             conn.execute(_INSERT_SQL, self._record_values(rec))
+            self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                    content_bytes=content_bytes, records=1)
             self._insert_revision(conn, rec)
             self._fts_insert(conn, rec.memory_id, rec.content)
             self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.ALLOWED,
@@ -594,7 +675,7 @@ class MemoryStore:
                 check_expected_revision(rec.revision, expected_revision)
             except Exception as e:
                 self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
-                            "revision_conflict", memory_id=memory_id, detail=str(e)[:512])
+                            "revision_conflict", memory_id=memory_id)
                 raise MemoryConflictError(str(e)) from e
             fields = rec.model_dump(mode="json")
             fields["content"] = inp.content
@@ -607,7 +688,11 @@ class MemoryStore:
             )
             new = prepare_update(fields, expected_revision=expected_revision,
                                  updated_at=self._now_iso())
+            old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
+            new_bytes = len(new["content"].encode("utf-8")) if new["content"] else 0
             self._write_record(conn, new)
+            self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                    content_bytes=new_bytes - old_bytes, records=0)
             self._fts_delete(conn, memory_id)
             self._fts_insert(conn, memory_id, new["content"])
             self._insert_revision(conn, _record_from_fields(new))
@@ -653,13 +738,16 @@ class MemoryStore:
             except Exception as e:
                 self._audit(conn, ctx, op, MemoryAuditOutcome.DENIED,
                             "invalid_transition" if "transition" in str(e) else "revision_conflict",
-                            memory_id=memory_id, detail=str(e)[:512])
+                            memory_id=memory_id)
                 if "transition" in str(e):
                     raise MemoryValidationError(str(e)) from e
                 raise MemoryConflictError(str(e)) from e
             if target is LifecycleState.DELETED:
+                old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
                 self._fts_delete(conn, memory_id)
                 conn.execute("DELETE FROM memories WHERE memory_id=?", (memory_id,))
+                self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                        content_bytes=-old_bytes, records=-1)
                 # revisions cascade (FK ON DELETE CASCADE)
                 self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, "deleted",
                             memory_id=memory_id, integrity_sha256=rec.integrity_sha256)
@@ -670,7 +758,10 @@ class MemoryStore:
             new["state"] = target.value
             new["retrievable"] = target is LifecycleState.ACTIVE
             if target is LifecycleState.FORGOTTEN:
+                old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
                 new["content"] = None  # purge raw content
+                self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                        content_bytes=-old_bytes, records=0)
             new["integrity_sha256"] = _recompute(new)
             self._write_record(conn, new)
             self._fts_delete(conn, memory_id)
@@ -788,10 +879,25 @@ class MemoryStore:
             audit = conn.execute("SELECT COUNT(*) FROM memory_audit").fetchone()[0]
             page = conn.execute("PRAGMA page_count").fetchone()[0]
             psize = conn.execute("PRAGMA page_size").fetchone()[0]
+            db_bytes = page * psize
+            wal_bytes = shm_bytes = 0
+            if self.path != ":memory:":
+                import os as _os
+
+                for suffix, attr in (("-wal", "wal_bytes"), ("-shm", "shm_bytes")):
+                    try:
+                        if attr == "wal_bytes":
+                            wal_bytes = _os.path.getsize(self.path + suffix)
+                        else:
+                            shm_bytes = _os.path.getsize(self.path + suffix)
+                    except OSError:
+                        pass
             return {
                 "enabled": self.enabled, "fts": self._fts, "by_state": by_state,
                 "content_bytes": content_bytes, "revisions": revisions,
-                "audit_rows": audit, "db_bytes": page * psize,
+                "audit_rows": audit, "db_bytes": db_bytes,
+                "wal_bytes": wal_bytes, "shm_bytes": shm_bytes,
+                "total_bytes": db_bytes + wal_bytes + shm_bytes,
             }
 
     # ---- low-level write helpers -------------------------------------------------

@@ -7,8 +7,15 @@ Rules (M0 correction A3):
   considered valid; a failed check fails closed and removes the partial file.
 - No silent overwrite: target names are unique (timestamp + pid + counter);
   an existing target raises.
-- Bounded storage: when `max_backups` is set, the OLDEST pattern-matching
-  backups are pruned and the pruned paths are RETURNED (never silent).
+- Bounded storage: pruning happens ONLY when the caller explicitly passes
+  `max_backups` (explicit operator policy per call — the default is None =
+  never delete anything). Pruned paths are RETURNED (never silent), and only
+  files matching this module's own naming pattern are ever touched.
+- Atomic no-clobber: the destination is reserved with O_CREAT|O_EXCL before
+  SQLite opens it, so concurrent backup creators cannot clobber each other;
+  an existing destination (including a symlink) is rejected, never followed.
+- Optional `timeout_seconds` deadline enforced through the Backup API progress
+  handler (interrupt -> fail closed, partial file removed).
 - Fail closed on insufficient disk space or any backup error.
 - Restricted permissions (0o600 file / 0o700 dir) where the platform supports
   it (POSIX); on Windows this is best-effort and documented.
@@ -65,15 +72,18 @@ def backup_database(
     db_path: str | os.PathLike,
     backup_dir: str | os.PathLike,
     *,
-    max_backups: int | None = 10,
+    max_backups: int | None = None,
     label: str = "",
+    timeout_seconds: float | None = None,
 ) -> BackupResult:
     """Consistent snapshot of `db_path` into `backup_dir` via the Backup API.
 
     Fails closed (BackupError) on: missing source, insufficient disk space,
-    backup/integrity failure (partial file removed), or an existing target.
-    When `max_backups` is set, prunes oldest `geosgan-hive-backup-*.db` files
-    beyond the limit and reports them in `BackupResult.pruned`.
+    backup/integrity failure (partial file removed), deadline exceeded, or an
+    existing target. `max_backups=None` (default) NEVER prunes — pruning is an
+    explicit per-call operator policy; when set, the oldest
+    `geosgan-hive-backup-*.db` files beyond the limit are pruned and reported
+    in `BackupResult.pruned`.
     """
     src_path = Path(db_path)
     if not src_path.exists():
@@ -98,17 +108,40 @@ def backup_database(
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
     name = f"{BACKUP_PREFIX}{stamp}-{os.getpid()}-{label or 'db'}{BACKUP_SUFFIX}"
     dest = out_dir / name
-    if dest.exists():
+    if dest.exists() or dest.is_symlink():
         raise BackupError(f"backup target already exists (no overwrite): {dest}")
+    # atomic no-clobber reservation: O_EXCL fails if ANY process created the
+    # name first (including via a symlink), so concurrent creators never
+    # clobber each other; the file starts owner-only (0o600) on POSIX
+    try:
+        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as e:
+        raise BackupError(f"backup target already exists (no overwrite): {dest}") from e
+    except OSError as e:
+        raise BackupError(f"cannot reserve backup target {dest}: {e}") from e
+    os.close(fd)
+
+    deadline = (time.monotonic() + timeout_seconds) if timeout_seconds is not None else None
+    deadline_hit = False
+
+    def _progress(status: int, remaining: int, total: int) -> int:
+        nonlocal deadline_hit
+        if deadline is not None and time.monotonic() > deadline:
+            deadline_hit = True
+            return 1  # interrupt the backup
+        return 0
 
     dest_conn = None
     try:
         src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
         try:
             dest_conn = sqlite3.connect(str(dest))
-            src.backup(dest_conn)  # consistent snapshot, WAL-safe
+            # chunked (1024 pages/step) so the progress handler fires regularly
+            src.backup(dest_conn, pages=1024, progress=_progress)  # consistent, WAL-safe
         finally:
             src.close()
+        if deadline_hit:
+            raise BackupError(f"backup deadline exceeded ({timeout_seconds}s): {dest}")
         if not _integrity_ok(dest_conn):
             raise BackupError("backup failed integrity_check")
         dest_conn.close()
@@ -129,6 +162,9 @@ def backup_database(
             except sqlite3.Error:
                 pass
         _remove_quietly(dest)
+        if deadline_hit:
+            raise BackupError(
+                f"backup deadline exceeded ({timeout_seconds}s): {e}") from e
         raise BackupError(f"backup failed: {e}") from e
 
     pruned: list[Path] = []
@@ -190,6 +226,8 @@ def restore_database(
     dest = Path(dest_path)
     if not verify_backup(src):
         raise BackupError(f"backup failed verification: {src}")
+    if dest.is_symlink():
+        raise BackupError(f"destination is a symlink (path substitution refused): {dest}")
     if dest.exists() and not overwrite:
         raise BackupError(f"destination exists (no silent overwrite): {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -199,6 +237,9 @@ def restore_database(
         try:
             if dest.exists():
                 dest.unlink()
+            # reserve atomically so a racing creator cannot substitute the path
+            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
             dest_conn = sqlite3.connect(str(dest))
             b.backup(dest_conn)
         finally:

@@ -42,6 +42,7 @@ from geosgan_hive.memory.store import (
     MemoryCorruptionError,
     MemoryDeniedError,
     MemoryDisabledError,
+    MemoryError,
     MemoryLimits,
     MemoryQuotaError,
     MemoryStore,
@@ -760,8 +761,10 @@ def test_fts_unavailable_fallback_bounded(tmp_path, monkeypatch):
     assert ms.get(ALICE(), rec.memory_id).content == "no fts here"
     assert len(ms.list(ALICE())) == 1
     assert ms.index_consistency()["fts_indexed"] == -1
-    with pytest.raises(Exception, match="FTS5 not enabled"):
-        ms.rebuild_index()
+    with pytest.raises(MemoryDeniedError):  # rebuild is operator-only
+        ms.rebuild_index(ALICE())
+    with pytest.raises(MemoryError, match="FTS5 not enabled"):
+        ms.rebuild_index(OP())
 
 
 def test_indexed_db_opened_without_fts_still_enforces_authz(tmp_path, monkeypatch):
@@ -789,8 +792,11 @@ def test_index_inconsistency_detected_and_rebuilt(tmp_path):
     cp._conn.execute("DELETE FROM memories_fts WHERE memory_id=?", (rec.memory_id,))
     cp._conn.commit()
     assert ms.index_consistency()["consistent"] == 0
-    assert ms.rebuild_index() == 1
+    with pytest.raises(MemoryDeniedError):  # non-operator cannot rebuild
+        ms.rebuild_index(ALICE())
+    assert ms.rebuild_index(OP()) == 1
     assert ms.index_consistency()["consistent"] == 1
+    assert ms.index_consistency()["orphans"] == 0
 
 
 def test_index_failure_rolls_back_the_whole_write(tmp_path):

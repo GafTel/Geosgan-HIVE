@@ -27,6 +27,7 @@ from geosgan_hive.memory import (
     MAX_PROVENANCE_BYTES,
     MemoryAuditEvent,
     MemoryAuditOutcome,
+    MemoryContractError,
     MemoryOrigin,
     MemoryPermission,
     MemoryPolicy,
@@ -47,6 +48,7 @@ from geosgan_hive.memory import (
     new_memory_id,
     prepare_update,
     role_for_principal,
+    trusted_record_from_fields,
     validate_transition,
 )
 from geosgan_hive.memory.contracts import (
@@ -242,10 +244,14 @@ def test_mint_sets_stable_owner_and_digest():
 
 
 def test_trusted_record_rejects_token_digest_owner():
+    # direct construction of a trusted record is refused outright (M2-A guard)
     fields = {k: v for k, v in _mint().model_dump(mode="json").items()}
-    fields["owner"] = "a" * 64  # a bearer-token digest
-    with pytest.raises(ValidationError):
+    with pytest.raises(MemoryContractError):
         TrustedMemoryRecord(**fields)
+    # and a bearer-token digest is not a valid owner principal at all
+    fields["owner"] = "a" * 64
+    with pytest.raises(MemoryContractError, match="digest"):
+        trusted_record_from_fields(fields)
 
 
 def test_mint_origin_mapping_rules():

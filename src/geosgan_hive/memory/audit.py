@@ -31,7 +31,16 @@ from .policy import MemoryPermission
 MAX_AUDIT_DETAIL_BYTES = 512
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-#: structured reason codes are preferred over free text (M2-A)
+#: M3-A2: allowlisted structured reason codes. Free-text `detail` is secondary;
+#: query text, memory content, credentials and exception payloads must NEVER be
+#: placed in audit records — only these codes plus a bounded redacted detail.
+AUDIT_REASON_CODES = frozenset({
+    "unspecified", "ok", "created", "updated", "deleted", "archived", "forgotten",
+    "expired", "policy_denied", "invalid_input", "mint_refused", "quota_exceeded",
+    "revision_conflict", "invalid_transition", "not_active", "not_retrievable",
+    "corruption_fail_closed", "credential_refused", "search", "rebuild_index",
+    "index_inconsistent",
+})
 _REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
@@ -87,6 +96,8 @@ class MemoryAuditEvent(BaseModel):
     def _reason_ok(cls, v: str) -> str:
         if not _REASON_CODE_RE.match(v or ""):
             raise ValueError("reason_code must be 1-64 chars of [a-z0-9_]")
+        if v not in AUDIT_REASON_CODES:
+            raise ValueError(f"reason_code {v!r} not in the allowlist")
         return v
 
     @field_validator("detail")
