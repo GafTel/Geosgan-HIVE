@@ -130,14 +130,16 @@ Typed record (`MemoryRecord`, pydantic, `extra="forbid"`):
 
 ```
 memory_id        unique id (mem_<hex>)
-owner_identity   token digest (who created/owns it)
+owner            STABLE principal id (`kind:name`, e.g. `user:alice`) — NEVER a
+                 bearer-token digest (correction A1, see §14): token rotation must
+                 not orphan memories or transfer ownership
 project_id       scope (null = global user scope)
 memory_type      working|conversational|episodic|semantic|procedural|project|preference
 content          bounded text OR source_ref (sources.source_id) — never both raw docs
 origin           user|agent_summary|inferred|external_source (+ run_id/tool if agent)
 provenance_json  bounded structured provenance (hashes, links) — redacted
 created_at / updated_at
-sensitivity      public|internal|sensitive   (sensitive requires explicit consent)
+sensitivity      internal|sensitive   (sensitive requires trusted explicit consent; not enabled in M1)
 trust            unverified|user_provided|operator_approved|source_verified
 retention_policy + expires_at
 revision         int + parent id (revision history in memory_revisions)
@@ -147,8 +149,8 @@ retrievable      bool (eligibility flag)
 
 Lifecycle ops: create / retrieve / update (new revision, never in-place
 overwrite of history) / consolidate / archive / forget (soft-delete +
-retention sweep) / delete (hard delete + audit) / export (signed JSON) /
-import (validated, provenance-checked).
+retention sweep) / delete (hard delete + audit) / export (integrity-digested
+JSON — NOT a signature, see A2) / import (validated, provenance-checked).
 
 Origin classes are never conflated: user-provided facts, agent-generated
 summaries, inferred preferences and externally sourced info are distinct trust
@@ -168,7 +170,7 @@ Threats and mitigations:
 | Unauthorized preference changes | preference type writable only by the user/operator identity; agents may only `mem_suggest` |
 | Unbounded growth | per-project and global caps, retention sweep (reuse sources sweep pattern), content caps |
 | Auditability | `memory_audit` row per mutation (who/when/what-type/old-new hashes) |
-| Safe export/backup | signed export (sha256 + owner), import validates signature + schema |
+| Safe export/backup | export carries sha256 INTEGRITY digest (not a signature — A2); snapshots via SQLite Backup API, never a raw copy of an active WAL file (A3) |
 | Deletion honesty | **No secure-erasure promise**: SQLite WAL, backups, logs and prior exports may retain deleted bytes; deletion = logical delete + audit + retention sweep of FTS/index; documented limitation |
 
 Retrieved memory never grants tool permissions, never approves operations,
@@ -176,11 +178,17 @@ never changes financial policy, never overrides system constraints.
 
 ## 7. Retrieval & context management (F)
 
-Bounded retrieval pipeline: query → FTS5 lexical candidates (LIMIT cap) →
-filters (project scope, agent permission, type, trust, sensitivity vs caller,
-expiry, retrievable flag) → deterministic ranking (BM25 × trust weight ×
-recency decay, all parameters config) → dedup by content hash → token-budget
+Bounded retrieval pipeline (correction A5, see §14): query → **authorization
+pre-filter applied to the WHERE clause BEFORE any candidate selection** (owner,
+project scope, sensitivity, permissions, retrievable, expiry — so unauthorized
+content, ranking, counts and metadata never leak) → FTS5 lexical candidates
+(LIMIT cap) → deterministic ranking → dedup by content hash → token-budget
 truncation → context block marked `[untrusted memory — provenance only]`.
+
+Ranking determinism: FTS5 `bm25()` returns MORE NEGATIVE = better matches, so
+ordering is `ORDER BY bm25(memories_fts) ASC, memory_id ASC` (memory_id as the
+deterministic tie-break). When FTS5 is unavailable, the fallback is a bounded
+`LIKE` scan with `LIMIT` + a query deadline — never an unbounded scan.
 
 Contradictions/outdated/missing: higher-trust and newer win per deterministic
 rule; contradictions are surfaced, not silently resolved; expired/archived are
@@ -219,11 +227,15 @@ CREATE TABLE memory_audit (audit_id TEXT PRIMARY KEY, memory_id TEXT, op TEXT,
 Properties: additive-only (v13 tables untouched); migration runs in ONE
 transaction inside the existing `_migrate_13_to_14` hook (atomic; crash →
 rollback and retry on next open, same as v3→v13 pattern); backward
-compatible (v0.9.0 code ignores the new tables; `SCHEMA_VERSION` bump gated);
-rollback = drop the new tables (only safe before any memory data exists —
-documented); integrity = sha256 per record + per-revision; retention = sweep
-job reusing the existing sweep pattern; backup = SQLite file copy + signed
-export.
+compatible (correction A4, see §14): **verified in code** — v0.9.0
+(`checkpoints.py`) refuses to open any store with `schema_version > 13`, so
+v0.9.0 CANNOT open a v14 database even though the migration is additive; a
+v14 store requires a v0.10.0+ client. rollback = drop the new tables (only
+safe before any memory data exists — documented, and requires a v13 backup
+taken via the SQLite Backup API); integrity = sha256 per record +
+per-revision; retention = sweep job reusing the existing sweep pattern;
+backup = consistent snapshot via the SQLite Backup API (A3) + integrity-
+digested export (A2).
 
 ## 9. Consolidation & learning (G)
 
@@ -310,3 +322,52 @@ concurrent access, startup time.
 - Memory poisoning is mitigated, not eliminated — recall always marked untrusted.
 - No full dependency lockfile yet (carried from v0.9.0) — memory adds no new
   mandatory deps.
+
+## 14. M1 architecture corrections (authorized review items A1–A6)
+
+Applied during M1 (contracts + policy milestone). These correct the original
+M0 text where it was imprecise; the inline sections above are updated to match.
+
+- **A1 — Stable identity.** Memory ownership uses a STABLE principal
+  identifier (`kind:name`, kinds: `operator|user|agent|supervisor|client`),
+  implemented as `Principal` in `memory/contracts.py`. Bearer-token digests
+  (e.g. the `apitoken:<sha256>` meta keys used by the v0.9.0 application API)
+  are SESSION AUTHENTICATORS only and must never be used as memory ownership:
+  token rotation/revocation must not orphan memories or transfer ownership.
+  Compatibility with the existing application API auth: the `/v1` layer maps
+  its authenticated token to a stable principal (operator/client) at the
+  boundary; NO authentication migration is implemented in M1 — the mapping is
+  a documented seam for M8.
+- **A2 — Export integrity.** SHA-256 over canonical JSON is an INTEGRITY
+  check (bytes unchanged), NOT a cryptographic signature and NOT
+  authenticity. M1 distinguishes: integrity digest (implemented:
+  `integrity_digest` over canonical serialization) vs authenticated export
+  vs digital signature. Signed exports require a key-management strategy
+  (local key file with restrictive permissions, or an operator-held key;
+  HMAC-SHA256 as the minimum primitive) — PROPOSED for a later milestone, not
+  promised in v0.10.0 M1–M2. Until then exports are integrity-digested only.
+- **A3 — Backups.** Use the SQLite Backup API (`sqlite3.Connection.backup`)
+  or another verified consistent-snapshot mechanism. Never recommend copying
+  an active WAL-mode database file without coordination — a raw file copy can
+  be torn/inconsistent. Applies to memory stores, run stores and exports.
+- **A4 — Migration compatibility (verified, not assumed).** Actual behavior
+  confirmed in code: `CheckpointStore` (v0.9.0, schema v13) raises on open
+  when `schema_version > 13`. Therefore v0.9.0 CANNOT open a v14 store merely
+  because the v14 migration is additive — older clients refuse the file.
+  Consequences: rollback requires a v13-consistent backup taken via the
+  Backup API BEFORE migration; v14 data is only readable by v0.10.0+ clients;
+  document this in the M2 migration milestone.
+- **A5 — Retrieval authorization.** Ownership, project scope, sensitivity and
+  permissions are applied as a SQL pre-filter BEFORE candidate selection, so
+  unauthorized content, ranking scores, result counts and metadata never leak.
+  BM25 direction: FTS5 `bm25()` is more-negative-is-better →
+  `ORDER BY bm25(...) ASC, memory_id ASC` for deterministic total order.
+  FTS5-unavailable fallback: bounded `LIKE` scan with `LIMIT` + deadline, and
+  the capability check happens at open time (fail closed to the bounded
+  fallback, never to an unbounded scan).
+- **A6 — Provenance ≠ factual truth.** A `source_ref`, a verified source
+  registration, and a matching integrity digest establish PROVENANCE and
+  INTEGRITY only. They do NOT establish that the content is factually true.
+  `trust=source_verified` means "traceable to a registered source with
+  matching digest", nothing more; retrieved memory is always untrusted data,
+  never authoritative instruction.
