@@ -121,8 +121,13 @@ class SecurityMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        raw_headers = scope.get("headers", [])
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
-                   for k, v in scope.get("headers", [])}
+                   for k, v in raw_headers}
+        # --- M7-A: duplicate/ambiguous authentication headers are rejected ---
+        if sum(1 for k, _ in raw_headers if k.decode("latin-1").lower() == "authorization") > 1:
+            await _reject(send, 401, "unauthorized")
+            return
         # --- strict Host validation (BadHost-class protection, own layer) ---
         host = headers.get("host", "")
         if host not in self._allowed_hosts:
@@ -133,7 +138,8 @@ class SecurityMiddleware:
         if origin is not None and origin not in self.cfg.allowed_origins:
             await _reject(send, 403, "origin_not_allowed")
             return
-        # --- body cap BEFORE parsing ---
+        # --- body cap BEFORE parsing: Content-Length when present; otherwise the
+        # body is pre-read bounded (covers chunked and missing Content-Length) ---
         cl = headers.get("content-length")
         if cl is not None:
             try:
@@ -144,14 +150,31 @@ class SecurityMiddleware:
                 await _reject(send, 400, "bad_request")
                 return
 
-        async def receive_capped():
-            message = await receive()
-            if message["type"] == "http.request":
-                body = message.get("body", b"")
-                if len(body) > self.cfg.max_body_bytes:
-                    # signal oversized mid-stream; the app never sees the rest
-                    return {"type": "http.disconnect"}
-            return message
+        if scope.get("method", "GET") in ("POST", "PUT", "PATCH", "DELETE"):
+            # pre-read the request body with a hard cap; memory stays bounded by
+            # the cap and the handler never runs on an oversized payload
+            buffered: list[dict] = []
+            total = 0
+            while True:
+                message = await receive()
+                if message["type"] == "http.request":
+                    chunk = message.get("body", b"")
+                    total += len(chunk)
+                    if total > self.cfg.max_body_bytes:
+                        await _reject(send, 413, "payload_too_large")
+                        return
+                    buffered.append(message)
+                    if not message.get("more_body"):
+                        break
+                elif message["type"] == "http.disconnect":
+                    break
+
+            async def receive_replay():
+                if buffered:
+                    return buffered.pop(0)
+                return {"type": "http.disconnect"}
+
+            receive = receive_replay
 
         async def send_wrapped(message):
             if message["type"] == "http.response.start":
@@ -165,7 +188,7 @@ class SecurityMiddleware:
                 message = {**message, "headers": hdrs}
             await send(message)
 
-        await self.app(scope, receive_capped, send_wrapped)
+        await self.app(scope, receive, send_wrapped)
 
 
 async def _reject(send, status: int, code: str):

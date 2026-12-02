@@ -167,6 +167,17 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             raise HTTPException(status_code=409, detail=error_body(
                 409, "idempotency key reused with a different payload"))
         if status == "replay":
+            # M7-B: safe resolution for a crash between the idempotency claim and
+            # run creation — if the claimed run was never created and no worker
+            # holds it, re-enqueue it (the claim guarantees a single logical
+            # submission and no execution ever started for a nonexistent run).
+            row = rt.store.get(orig)
+            if row is None and orig not in rt._active:
+                try:
+                    rt.submit_run(run_id=orig, task=req.task, agent=req.agent,
+                                  auth=auth)
+                except RuntimeError:
+                    pass  # queue full: the original submission stays claimable
             return JSONResponse(status_code=202, content={
                 "run_id": orig, "state": "replayed", "idempotent": True})
         if req.agent is not None and req.agent not in {a.name for a in rt.hive_config.agents} \

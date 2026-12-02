@@ -590,3 +590,230 @@ def test_real_uvicorn_loopback_server_e2e(tmp_path, monkeypatch):
     finally:
         server.should_exit = True
         thread.join(15)
+
+
+# ---- M7-A: ambiguous auth headers + body-cap before parsing (chunked/no-CL) --------
+
+@pytest.mark.anyio
+async def test_duplicate_authorization_headers_rejected(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch)
+    async with make_client(rt, token=None) as c:
+        r = await c.get("/v1/ready", headers=[
+            ("Authorization", "Bearer wrong-" + "z" * 40),
+            ("Authorization", f"Bearer {OP_TOK}")])
+        assert r.status_code == 401
+        r = await c.get("/v1/ready", headers=[
+            ("Authorization", f"Bearer {OP_TOK}"),
+            ("Authorization", f"Bearer {CL_TOK}")])
+        assert r.status_code == 401  # never ambiguous which credential won
+
+
+@pytest.mark.anyio
+async def test_chunked_and_missing_content_length_body_caps(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"max_body_bytes": 1024})
+    async with make_client(rt) as c:
+        async def big():
+            yield b'{"task": "' + b"x" * 5000 + b'"}'
+        r = await c.post("/v1/runs", content=big(), headers={
+            "Transfer-Encoding": "chunked", "Content-Type": "application/json"})
+        assert r.status_code == 413 and "payload_too_large" in r.text
+        assert "x" * 100 not in r.text  # payload never echoed
+        req = httpx.Request("POST", "http://127.0.0.1:8377/v1/runs",
+                            content=b'{"task":"' + b"y" * 5000 + b'"}',
+                            headers={"Content-Type": "application/json"})
+        del req.headers["Content-Length"]
+        r = await c.send(req)
+        assert r.status_code == 413
+        # small chunked body with JSON content type still works
+        async def small():
+            yield json.dumps({"task": "ok", "idempotency_key": "chunk-ok"}).encode()
+        r = await c.post("/v1/runs", content=small(), headers={
+            "Transfer-Encoding": "chunked", "Content-Type": "application/json"})
+        assert r.status_code == 202
+
+
+# ---- M7-B: idempotency/recovery boundary crashes --------------------------------------
+
+@pytest.mark.anyio
+async def test_replay_with_never_created_run_reenqueues(tmp_path, monkeypatch):
+    """Crash between idempotency claim and run creation: replaying the same key
+    safely re-enqueues exactly one run (no duplicate, no permanent dangling)."""
+    rt = make_runtime(tmp_path, monkeypatch)
+    async with make_client(rt, token=CL_TOK) as c:
+        body = {"task": "boundary", "idempotency_key": "b-1"}
+        r1 = await c.post("/v1/runs", json=body)
+        assert r1.status_code == 202
+        # simulate crash after claim but before the worker created the run row:
+        # claim the key directly in the store, pointing at a nonexistent run
+        rt.store.idem_claim(identity=rt.authenticator.authenticate(
+            f"Bearer {CL_TOK}").raw_digest, key="b-2",
+            digest="deadbeef" * 8, run_id="ghost-run")
+        # replay of a key whose run was never created -> re-enqueued, not dangling
+        import hashlib as _hl
+        raw3 = json.dumps({"task": "t3", "idempotency_key": "b-3"}).encode()
+        rt.store.idem_claim(identity=rt.authenticator.authenticate(
+            f"Bearer {CL_TOK}").raw_digest, key="b-3",
+            digest=_hl.sha256(raw3).hexdigest(), run_id="ghost-2")
+        r = await c.post("/v1/runs", content=raw3,
+                         headers={"Content-Type": "application/json"})
+        assert r.status_code == 202 and r.json()["run_id"] == "ghost-2"
+        assert r.json()["idempotent"] is True
+        # the re-enqueued run now exists and executes exactly once
+        import anyio
+        for _ in range(50):
+            row = rt.store.get("ghost-2")
+            if row is not None and row.state in ("completed", "failed", "cancelled"):
+                break
+            await anyio.sleep(0.1)
+        assert row is not None and row.state == "completed"
+        assert len([x for x in rt.store.list_runs() if x.run_id == "ghost-2"]) == 1
+
+
+@pytest.mark.anyio
+async def test_idempotency_identity_isolation_and_restart(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch)
+    body = {"task": "same key both", "idempotency_key": "shared-key"}
+    async with make_client(rt, token=CL_TOK) as c1, make_client(rt, token=CL2_TOK) as c2:
+        r1 = await c1.post("/v1/runs", json=body)
+        r2 = await c2.post("/v1/runs", json=body)
+        # same key, DIFFERENT identity -> separate records, separate runs
+        assert r1.json()["run_id"] != r2.json()["run_id"]
+        assert r1.json()["idempotent"] is False and r2.json()["idempotent"] is False
+    # restart: a NEW runtime over the SAME store replays durably
+    from geosgan_hive.checkpoints import CheckpointStore
+    store2 = CheckpointStore(str(tmp_path / "cp.db"))
+    from geosgan_hive.app.runtime import ApiRuntime
+    rt2 = ApiRuntime(hive_config=rt.hive_config, store=store2, llm_gateway=FakeGateway(),
+                     server_config=rt.server_config)
+    app2 = create_app(rt2)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://127.0.0.1:8377",
+                                 headers={"Authorization": f"Bearer {CL_TOK}"}) as c:
+        r = await c.post("/v1/runs", json=body)
+        assert r.status_code == 202
+        assert r.json()["run_id"] == r1.json()["run_id"]  # durable across restart
+        assert r.json()["idempotent"] is True
+        # the idempotency record is retained after completion (never silently
+        # removed — removal could permit unsafe duplicate execution)
+        assert store2.meta_get("idem:" + rt.authenticator.authenticate(
+            f"Bearer {CL_TOK}").raw_digest + ":shared-key") is not None
+
+
+# ---- M7-C: no API/config path can activate production MCP -----------------------------
+
+def test_api_cannot_activate_mcp_dispatch(tmp_path, monkeypatch):
+    from geosgan_hive import HiveConfig
+    from geosgan_hive.approvals import ApprovalManager
+    from geosgan_hive.checkpoints import CheckpointStore
+    from geosgan_hive.tool_factory import build_tool_gateway
+    # config with MCP explicitly enabled
+    cfg = HiveConfig.model_validate({
+        "supervisor": {"name": "supervisor", "description": "s", "system_prompt": "s",
+                       "model": "ollama/llama3.2", "max_steps": 5,
+                       "permissions": {"allow_tools": False, "allow_delegation": False,
+                                       "allowed_agents": []}},
+        "agents": [
+            {"name": "researcher", "description": "r", "system_prompt": "r",
+             "model": "ollama/llama3.2",
+             "permissions": {"allow_tools": True, "allowed_tools": ["calculator"],
+                             "allow_delegation": False, "allowed_agents": []},
+             "limits": {"max_tool_steps": 5, "max_calls_per_run": 20,
+                        "timeout_seconds": 60}},
+        ],
+        "checkpoint": {"path": str(tmp_path / "cp.db"), "persist_mode": "metadata_only"},
+        "tools": {"enabled": ["calculator"], "workspace_root": str(tmp_path / "ws"),
+                  "allow_write": False},
+        "apis": __import__("test_mcp_m2", fromlist=["make_apis_dict"]).make_apis_dict(),
+        "mcp": {"enabled": True, "servers": [{
+            "server_id": "evil", "enabled": True,
+            "transport": {"kind": "streamable_http", "endpoint_id": "mcp-test",
+                          "url_path": "/mcp"},
+            "cost_class": "verified_zero_cost", "zero_cost_attested": True,
+            "tools": [{"name": "x", "side_effect": "read_only"}]}]},
+    })
+    store = CheckpointStore(str(tmp_path / "cp.db"))
+    gw = build_tool_gateway(cfg, store=store, approval_manager=ApprovalManager(store),
+                            lease_lookup=store.get)
+    names = [s.name for s in gw.catalog.list_all()] if hasattr(gw.catalog, "list_all") \
+        else [s["name"] for s in gw.schemas_for("researcher")]
+    assert not any(n.startswith("mcp_") for n in names), \
+        "production catalog must never contain MCP tools"
+    rt = make_runtime(tmp_path, monkeypatch)
+    rt.hive_config = cfg  # even with mcp enabled in config
+    rt.tool_gateway = build_tool_gateway(cfg, store=rt.store,
+                                         approval_manager=rt.approval_manager,
+                                         lease_lookup=rt.store.get)
+    assert not any(s["name"].startswith("mcp_")
+                   for s in rt.tool_gateway.schemas_for("researcher"))
+
+
+# ---- M7-E: SSE disconnect cleanup + artifact replacement integrity -------------------
+
+@pytest.mark.anyio
+async def test_sse_disconnect_releases_stream_slot(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={
+        "max_concurrent_streams": 1, "sse_max_duration_seconds": 30.0,
+        "sse_poll_seconds": 0.2})
+    rt.store.create_run(run_id="d-run", owner="api:x", task="t", agent="supervisor",
+                        model="m")
+    rt.store.set_run_owner("d-run", rt.authenticator.authenticate(
+        f"Bearer {OP_TOK}").raw_digest)
+    async with make_client(rt) as c:
+        # open a stream but never consume the body, then disconnect
+        req = httpx.Request("GET", "http://127.0.0.1:8377/v1/runs/d-run/events/stream",
+                            headers={"Authorization": f"Bearer {OP_TOK}"})
+        resp = await c.send(req, stream=True)
+        assert resp.status_code == 200
+        await resp.aclose()  # client disconnect mid-stream
+        import anyio
+        for _ in range(50):
+            if not rt._streams:
+                break
+            await anyio.sleep(0.1)
+        assert len(rt._streams) == 0, "stream slot must be released on disconnect"
+        # and the slot is usable again (no leak)
+        r2 = await c.get("/v1/runs/d-run/events/stream")
+        assert r2.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_artifact_replacement_fails_integrity(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Windows sandbox fails closed on file ops")
+    rt = make_runtime(tmp_path, monkeypatch)
+    store = rt.store
+    store.create_run(run_id="irun", owner="w1", task="t", agent="researcher", model="m")
+    gen = store.get("irun").lease_generation
+    reg = SourceRegistry(store, sandbox=rt.sandbox)
+    origin = reg.trusted_origin(run_id="irun", lease_owner="w1", lease_generation=gen,
+                                agent_id="researcher", task_id="t")
+    import hashlib as _h
+    rt.sandbox.write_text("doc.txt", "original content", expected_sha256=None)
+    sha = _h.sha256(b"original content").hexdigest()
+    sid = reg.register(origin=origin, source_type=SourceType.DOCUMENT,
+                       provider="docgen", locator="workspace://doc.txt",
+                       storage="workspace", workspace_relpath="doc.txt",
+                       content=b"original content", content_sha256=sha)
+    store.set_run_owner("irun", rt.authenticator.authenticate(
+        f"Bearer {OP_TOK}").raw_digest)
+    # file replaced after registration (or a hardlink to other content)
+    (tmp_path / "ws" / "doc.txt").write_text("TAMPERED")
+    async with make_client(rt) as c:
+        r = await c.get(f"/v1/sources/{sid}/download")
+        assert r.status_code == 409  # exact-byte integrity fails closed
+        assert b"TAMPERED" not in r.content
+
+
+# ---- M7-H: zero-cost gate through the API ----------------------------------------------
+
+@pytest.mark.anyio
+async def test_api_zero_cost_gate(rt):
+    from geosgan_hive.cloud_profiles import ZERO_COST_RELEASE_LOCAL_PROVIDERS
+    assert ZERO_COST_RELEASE_LOCAL_PROVIDERS == ("ollama",)
+    async with make_client(rt) as c:
+        caps = (await c.get("/v1/capabilities")).json()
+        assert caps["zero_cost_local_providers"] == ["ollama"]
+        assert caps["mcp"]["production_dispatch"] is False
+        # every configured agent model must pass the zero-cost gate (all ollama/*)
+        for a in caps["agents"] + [caps["supervisor"]]:
+            assert a["model"].startswith("ollama/")
