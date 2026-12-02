@@ -128,6 +128,30 @@ integrity fail-closed; traversal/symlink rejected; Windows fail-closed
 preserved. F: see dependency evidence. G: see resource gate. H: zero-cost gate
 tested through the API.
 
+## Durable metadata growth, retention and exhaustion (M7 final gate)
+
+Schema v13 `meta` rows used by the application API: `idem:<identity>:<key>`
+(idempotency, ~200 B each), `runowner:<run_id>`, `cancelreq:<run_id>`,
+`apitoken:<sha256>`. Growth is linear in submissions/runs and tiny; **idempotency
+records are NEVER auto-deleted** (deletion could permit unsafe duplicate
+execution — tested that they survive completion and restart). `cancelreq`
+markers only suppress execution and are meaningless once the run is terminal.
+SQLite bounds the store; there is no separate exhaustion mode — a full disk
+fails closed on write (SQLite error → 500 redacted, no partial state, because
+each write is one transaction). No schema migration was needed or made.
+
+## Dependency reproducibility limitations (M7 final gate)
+
+Direct dependencies are exact-pinned (`mcp==1.30.0`, `fastapi==0.165.0`,
+`uvicorn==0.55.0`) and runtime-verified, and the security-sensitive transitive
+`starlette` is additionally pin-checked at runtime (`1.10.0`). This is NOT a
+complete lockfile: other transitives (pydantic, anyio, httpx, click, h11, …)
+resolve within upstream ranges at install time. Mitigation: OSV per-version
+checks were clean at the tested resolution, CI installs the same extras on
+every run, and the runtime pin checks fail closed on the security-critical
+packages. A full lockfile (e.g. `uv lock` / `pip freeze` committed per
+release) is future work.
+
 ## Remaining risks / limitations
 
 Single trusted local operator model (restart-based token rotation); coarse

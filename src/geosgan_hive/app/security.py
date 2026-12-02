@@ -124,9 +124,18 @@ class SecurityMiddleware:
         raw_headers = scope.get("headers", [])
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in raw_headers}
-        # --- M7-A: duplicate/ambiguous authentication headers are rejected ---
-        if sum(1 for k, _ in raw_headers if k.decode("latin-1").lower() == "authorization") > 1:
-            await _reject(send, 401, "unauthorized")
+        # --- M7-A: duplicate/ambiguous security-critical headers are rejected
+        # (request-smuggling hardening: dup Authorization/Host/Content-Length,
+        # or Content-Length combined with Transfer-Encoding) ---
+        counts: dict[str, int] = {}
+        for k, _ in raw_headers:
+            counts[k.decode("latin-1").lower()] = counts.get(k.decode("latin-1").lower(), 0) + 1
+        if counts.get("authorization", 0) > 1 or counts.get("host", 0) > 1 \
+                or counts.get("content-length", 0) > 1:
+            await _reject(send, 400, "bad_request")
+            return
+        if "content-length" in headers and "transfer-encoding" in headers:
+            await _reject(send, 400, "bad_request")
             return
         # --- strict Host validation (BadHost-class protection, own layer) ---
         host = headers.get("host", "")

@@ -46,7 +46,10 @@ class ApiServerConfig(BaseModel):
     max_events_per_request: int = Field(default=500, ge=1, le=5000)
     #: per-identity token-bucket rate limit (requests/minute)
     rate_limit_per_minute: int = Field(default=120, ge=1, le=100_000)
-    #: bounded concurrency: one process, small worker pool, bounded queue
+    #: bounded concurrency: one process, small worker pool, bounded queue,
+    #: bounded simultaneous connections (each request body is pre-read bounded,
+    #: so total buffering <= max_body_bytes x max_connections)
+    max_connections: int = Field(default=64, ge=1, le=1024)
     max_concurrent_runs: int = Field(default=2, ge=1, le=8)
     max_pending_runs: int = Field(default=16, ge=1, le=256)
     #: SSE stream caps (M6-H)

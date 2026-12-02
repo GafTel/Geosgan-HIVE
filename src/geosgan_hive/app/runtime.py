@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
@@ -167,6 +168,11 @@ class ApiRuntime:
                 for name, a in agents.items():
                     a.llm = self.llm_factory(name)
             supervisor.run(task, run_id=run_id)
+        except sqlite3.IntegrityError:
+            # M7-A1: run row already exists -> another runtime instance/process
+            # owns this execution (atomic create_run fencing). Never touch its
+            # state, never replay.
+            return
         except Exception as exc:  # belt-and-braces: mark failed, never leak internals
             try:
                 row = self.store.get(run_id)

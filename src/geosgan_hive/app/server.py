@@ -68,6 +68,7 @@ def serve(rt: ApiRuntime) -> None:
     app = create_app(rt)
     config = uvicorn.Config(app, host=cfg.host, port=cfg.port, workers=1,
                             reload=False, log_level="warning",
+                            limit_concurrency=cfg.max_connections,
                             timeout_graceful_shutdown=10)
     server = uvicorn.Server(config)
     server.run()

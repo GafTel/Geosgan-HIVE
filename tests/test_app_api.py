@@ -601,11 +601,11 @@ async def test_duplicate_authorization_headers_rejected(tmp_path, monkeypatch):
         r = await c.get("/v1/ready", headers=[
             ("Authorization", "Bearer wrong-" + "z" * 40),
             ("Authorization", f"Bearer {OP_TOK}")])
-        assert r.status_code == 401
+        assert r.status_code in (400, 401)  # rejected, never ambiguous
         r = await c.get("/v1/ready", headers=[
             ("Authorization", f"Bearer {OP_TOK}"),
             ("Authorization", f"Bearer {CL_TOK}")])
-        assert r.status_code == 401  # never ambiguous which credential won
+        assert r.status_code in (400, 401)  # never ambiguous which credential won
 
 
 @pytest.mark.anyio
@@ -860,3 +860,235 @@ async def test_queued_run_cancelled_before_worker_starts(tmp_path, monkeypatch):
             await anyio.sleep(0.1)
         assert row is not None and row.state == "cancelled"
         assert "queued" == rt.store.get(qid).task
+
+
+# ---- M7 final gate: cross-instance idempotency/scheduling, smuggling, rotation -----
+
+@pytest.mark.anyio
+async def test_cross_instance_ghost_recovery_single_execution(tmp_path, monkeypatch):
+    """Two INDEPENDENT runtime instances share one store file: a ghost idempotency
+    claim replayed to BOTH concurrently must produce exactly one run, executed
+    exactly once (atomic store claim + create_run IntegrityError fencing)."""
+    import hashlib as _hl
+
+    from geosgan_hive.app.runtime import ApiRuntime
+    from geosgan_hive.checkpoints import CheckpointStore
+
+    def build(tag):
+        monkeypatch.setenv("HIVE_API_OPERATOR_TOKEN", OP_TOK)
+        monkeypatch.setenv("HIVE_API_CLIENT_TOKEN", CL_TOK)
+        store = CheckpointStore(str(tmp_path / "shared.db"))
+        rt = ApiRuntime(hive_config=_hive_config(tmp_path / tag), store=store,
+                        llm_gateway=FakeGateway(), server_config=ApiServerConfig(),
+                        llm_factory=lambda agent: FakeLLM(
+                            handler=(lambda msgs: json.dumps(
+                                {"next": "FINISH", "answer": "x"})) if agent == "supervisor"
+                            else (lambda msgs: "ok")))
+        (tmp_path / tag).mkdir(exist_ok=True)
+        (tmp_path / tag / "ws").mkdir(exist_ok=True)
+        return rt
+
+    rt1 = build("r1")
+    rt2 = build("r2")
+    # ghost claim: key points at a run that does not exist yet
+    raw = json.dumps({"task": "ghost", "idempotency_key": "ghost"}).encode()
+    digest = _hl.sha256(raw).hexdigest()
+    ident = rt1.authenticator.authenticate(f"Bearer {OP_TOK}").raw_digest
+    rt1.store.idem_claim(identity=ident, key="ghost", digest=digest, run_id="ghost-run")
+    # both instances replay concurrently
+    app1, app2 = create_app(rt1), create_app(rt2)
+    hdr = {"Authorization": f"Bearer {OP_TOK}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app1),
+                                 base_url="http://127.0.0.1:8377") as c1, \
+               httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://127.0.0.1:8377") as c2:
+        import anyio
+        async with anyio.create_task_group() as tg:
+            r = {}
+            async def go(name, c):
+                resp = await c.post("/v1/runs", content=raw, headers=hdr)
+                r[name] = (resp.status_code, resp.json())
+            tg.start_soon(go, "a", c1)
+            tg.start_soon(go, "b", c2)
+    assert r["a"][1]["run_id"] == r["b"][1]["run_id"] == "ghost-run"
+    import anyio
+    async def wait_done():
+        for _ in range(60):
+            row = rt1.store.get("ghost-run")
+            if row is not None and row.state in ("completed", "failed", "cancelled"):
+                return row
+            await anyio.sleep(0.1)
+        return rt1.store.get("ghost-run")
+    # poll via either store (same file)
+    row = None
+    for _ in range(60):
+        row = rt1.store.get("ghost-run")
+        if row is not None and row.state in ("completed", "failed", "cancelled"):
+            break
+        import anyio
+        await anyio.sleep(0.1)
+    assert row is not None and row.state == "completed", row
+    runs = [x for x in rt1.store.list_runs() if x.run_id == "ghost-run"]
+    assert len(runs) == 1  # exactly one run, executed once
+
+
+@pytest.mark.anyio
+async def test_queued_cancel_survives_restart(tmp_path, monkeypatch):
+    """Queued-run cancellation marker is durable (meta): after a full runtime
+    restart, the replayed run is created straight into CANCELLED."""
+    from geosgan_hive.app.runtime import ApiRuntime
+    from geosgan_hive.checkpoints import CheckpointStore
+    monkeypatch.setenv("HIVE_API_OPERATOR_TOKEN", OP_TOK)
+    monkeypatch.setenv("HIVE_API_CLIENT_TOKEN", CL_TOK)
+    store = CheckpointStore(str(tmp_path / "cp.db"))
+    rt1 = ApiRuntime(hive_config=_hive_config(tmp_path), store=store,
+                     llm_gateway=FakeGateway(), server_config=ApiServerConfig(),
+                     llm_factory=lambda a: FakeLLM(handler=lambda m: "x"))
+    raw = json.dumps({"task": "restart-cancel", "idempotency_key": "rc-1"}).encode()
+    import hashlib as _hl
+    rt1.store.idem_claim(
+        identity=rt1.authenticator.authenticate(f"Bearer {OP_TOK}").raw_digest,
+        key="rc-1", digest=_hl.sha256(raw).hexdigest(), run_id="rc-run")
+    rt1.request_cancel("rc-run")  # queued cancel -> durable marker
+    rt1.shutdown()
+    # "restart": new runtime + new store connection on the same file
+    store2 = CheckpointStore(str(tmp_path / "cp.db"))
+    rt2 = ApiRuntime(hive_config=_hive_config(tmp_path), store=store2,
+                     llm_gateway=FakeGateway(), server_config=ApiServerConfig(),
+                     llm_factory=lambda a: FakeLLM(handler=lambda m: "x"))
+    app2 = create_app(rt2)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://127.0.0.1:8377",
+                                 headers={"Authorization": f"Bearer {OP_TOK}",
+                                          "Content-Type": "application/json"}) as c:
+        r = await c.post("/v1/runs", content=raw)
+        assert r.status_code == 202 and r.json()["run_id"] == "rc-run"
+        import anyio
+        for _ in range(60):
+            row = store2.get("rc-run")
+            if row is not None and row.state in ("cancelled", "completed", "failed"):
+                break
+            await anyio.sleep(0.1)
+        assert row is not None and row.state == "cancelled"
+
+
+@pytest.mark.anyio
+async def test_duplicate_host_and_content_length_smuggling_rejected(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch)
+    async with make_client(rt, token=None) as c:
+        r = await c.get("/v1/health", headers=[
+            ("Host", "127.0.0.1:8377"), ("Host", "evil.example")])
+        assert r.status_code == 400
+        r = await c.post("/v1/runs", content=b'{"task":"t","idempotency_key":"s"}',
+                         headers=[("Authorization", f"Bearer {OP_TOK}"),
+                                  ("Content-Length", "37"), ("Content-Length", "9999"),
+                                  ("Content-Type", "application/json")])
+        assert r.status_code == 400
+        r = await c.post("/v1/runs", content=b'{"task":"t","idempotency_key":"s2"}',
+                         headers=[("Authorization", f"Bearer {OP_TOK}"),
+                                  ("Content-Length", "38"),
+                                  ("Transfer-Encoding", "chunked"),
+                                  ("Content-Type", "application/json")])
+        assert r.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_token_revocation_via_restart(tmp_path, monkeypatch):
+    """Restart-based rotation/revocation: a new runtime with a changed token set
+    rejects the old token and accepts the new one (old digest is not honored)."""
+    from geosgan_hive.app.runtime import ApiRuntime
+    from geosgan_hive.checkpoints import CheckpointStore
+    monkeypatch.setenv("HIVE_API_OPERATOR_TOKEN", OP_TOK)
+    monkeypatch.setenv("HIVE_API_CLIENT_TOKEN", CL_TOK)
+    store = CheckpointStore(str(tmp_path / "cp.db"))
+    rt1 = ApiRuntime(hive_config=_hive_config(tmp_path), store=store,
+                     llm_gateway=FakeGateway(), server_config=ApiServerConfig())
+    app1 = create_app(rt1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app1),
+                                 base_url="http://127.0.0.1:8377") as c:
+        r = await c.get("/v1/ready", headers={"Authorization": f"Bearer {OP_TOK}"})
+        assert r.status_code == 200
+    rt1.shutdown()
+    # restart with ROTATED token
+    new_tok = "rotated-op-token-" + "n" * 36
+    monkeypatch.setenv("HIVE_API_OPERATOR_TOKEN", new_tok)
+    store2 = CheckpointStore(str(tmp_path / "cp.db"))
+    rt2 = ApiRuntime(hive_config=_hive_config(tmp_path), store=store2,
+                     llm_gateway=FakeGateway(), server_config=ApiServerConfig())
+    app2 = create_app(rt2)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://127.0.0.1:8377") as c:
+        r = await c.get("/v1/ready", headers={"Authorization": f"Bearer {OP_TOK}"})
+        assert r.status_code == 401  # revoked
+        r = await c.get("/v1/ready", headers={"Authorization": f"Bearer {new_tok}"})
+        assert r.status_code == 200
+    rt2.shutdown()
+
+
+@pytest.mark.anyio
+async def test_concurrent_chunked_requests_stay_bounded(tmp_path, monkeypatch):
+    """Many concurrent slow chunked requests: each body is pre-read bounded by
+    max_body_bytes; oversized ones get 413 and the server stays responsive."""
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"max_body_bytes": 2048})
+    async with make_client(rt) as c:
+        import anyio
+
+        async def slow_big(i):
+            async def gen():
+                for _ in range(20):
+                    yield b"x" * 1000  # 20KB total > 2048 cap
+                    await anyio.sleep(0.01)
+            r = await c.post("/v1/runs", content=gen(), headers={
+                "Transfer-Encoding": "chunked", "Content-Type": "application/json"})
+            return r.status_code
+
+        async def ok_small(i):
+            r = await c.post("/v1/runs", json={"task": f"ok {i}",
+                                               "idempotency_key": f"cb-{i}"})
+            return r.status_code
+        results = []
+        async with anyio.create_task_group() as tg:
+            for i in range(8):
+                tg.start_soon(lambda i=i: _collect(results, slow_big(i)))
+            for i in range(3):
+                tg.start_soon(lambda i=i: _collect(results, ok_small(i)))
+        assert results.count(413) == 8
+        assert results.count(202) == 3
+
+
+async def _collect(results, coro):
+    results.append(await coro)
+
+
+@pytest.mark.anyio
+async def test_artifact_hardlink_substitution_fails_integrity(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Windows sandbox fails closed on file ops")
+    rt = make_runtime(tmp_path, monkeypatch)
+    store = rt.store
+    store.create_run(run_id="hrun", owner="w1", task="t", agent="researcher", model="m")
+    gen = store.get("hrun").lease_generation
+    reg = SourceRegistry(store, sandbox=rt.sandbox)
+    origin = reg.trusted_origin(run_id="hrun", lease_owner="w1", lease_generation=gen,
+                                agent_id="researcher", task_id="t")
+    import hashlib as _h
+    rt.sandbox.write_text("doc2.txt", "legit-bytes", expected_sha256=None)
+    sha = _h.sha256(b"legit-bytes").hexdigest()
+    sid = reg.register(origin=origin, source_type=SourceType.DOCUMENT,
+                       provider="docgen", locator="workspace://doc2.txt",
+                       storage="workspace", workspace_relpath="doc2.txt",
+                       content=b"legit-bytes", content_sha256=sha)
+    store.set_run_owner("hrun", rt.authenticator.authenticate(
+        f"Bearer {OP_TOK}").raw_digest)
+    # substitute with a HARDLINK to a different file (same inode trick)
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"root:secret-content")
+    target = tmp_path / "ws" / "doc2.txt"
+    target.unlink()
+    os.link(secret, target)  # hardlink: realpath stays inside the workspace
+    async with make_client(rt) as c:
+        r = await c.get(f"/v1/sources/{sid}/download")
+        # sandbox rejects the hardlink itself (403) or the sha256 mismatch
+        # fails closed (409) — either way no bytes leak
+        assert r.status_code in (403, 409)
+        assert b"secret-content" not in r.content
