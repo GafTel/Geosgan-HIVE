@@ -31,6 +31,8 @@ from .policy import MemoryPermission
 MAX_AUDIT_DETAIL_BYTES = 512
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: structured reason codes are preferred over free text (M2-A)
+_REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
 class MemoryAuditOutcome(StrEnum):
@@ -49,6 +51,7 @@ class MemoryAuditEvent(BaseModel):
     actor: str                       # stable principal id (never a token digest)
     outcome: MemoryAuditOutcome
     scope: str = "global"            # project id, "global", or "memory:<id>"
+    reason_code: str = "unspecified"  # structured code, preferred over detail text
     memory_id: str | None = None
     integrity_sha256: str | None = None
     detail: str = ""                 # bounded, redacted; NEVER raw content
@@ -79,6 +82,13 @@ class MemoryAuditEvent(BaseModel):
     def _scope_ok(cls, v: str) -> str:
         return _check_text(v, max_bytes=128, what="scope")
 
+    @field_validator("reason_code")
+    @classmethod
+    def _reason_ok(cls, v: str) -> str:
+        if not _REASON_CODE_RE.match(v or ""):
+            raise ValueError("reason_code must be 1-64 chars of [a-z0-9_]")
+        return v
+
     @field_validator("detail")
     @classmethod
     def _detail_ok(cls, v: str) -> str:
@@ -92,6 +102,7 @@ def build_audit_event(
     actor: str,
     outcome: MemoryAuditOutcome,
     scope: str = "global",
+    reason_code: str = "unspecified",
     memory_id: str | None = None,
     integrity_sha256: str | None = None,
     detail: str = "",
@@ -111,6 +122,7 @@ def build_audit_event(
         actor=actor,
         outcome=outcome,
         scope=scope,
+        reason_code=reason_code,
         memory_id=memory_id,
         integrity_sha256=integrity_sha256,
         detail=redacted,

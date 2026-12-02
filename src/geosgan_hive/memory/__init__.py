@@ -14,6 +14,14 @@ from .audit import (
     MemoryAuditOutcome,
     build_audit_event,
 )
+from .backup import (
+    BackupError,
+    BackupResult,
+    backup_database,
+    restore_database,
+    verify_backup,
+)
+from .context import MemoryActorContext
 from .contracts import (
     MAX_CONTENT_BYTES,
     MAX_METADATA_DEPTH,
@@ -23,6 +31,8 @@ from .contracts import (
     PRINCIPAL_ID_PATTERN,
     PROJECT_ID_PATTERN,
     SOURCE_ID_REF_PATTERN,
+    LifecycleState,
+    MemoryContractError,
     MemoryOrigin,
     MemoryRecordInput,
     MemoryType,
@@ -35,12 +45,12 @@ from .contracts import (
     integrity_digest,
     mint_trusted_record,
     new_memory_id,
+    trusted_record_from_fields,
 )
 from .lifecycle import (
     DELETION_EFFECTS,
     RETRIEVABLE_STATES,
     LifecycleError,
-    LifecycleState,
     check_expected_revision,
     is_retrievable,
     prepare_update,
@@ -52,6 +62,18 @@ from .policy import (
     PolicyDecision,
     Role,
     role_for_principal,
+)
+from .store import (
+    MemoryConflictError,
+    MemoryCorruptionError,
+    MemoryDeniedError,
+    MemoryDisabledError,
+    MemoryError,
+    MemoryLimits,
+    MemoryNotFoundError,
+    MemoryQuotaError,
+    MemoryStore,
+    MemoryValidationError,
 )
 
 __all__ = [
@@ -68,7 +90,21 @@ __all__ = [
     "SOURCE_ID_REF_PATTERN",
     "LifecycleError",
     "LifecycleState",
+    "BackupError",
+    "BackupResult",
+    "MemoryActorContext",
     "MemoryAuditEvent",
+    "MemoryConflictError",
+    "MemoryContractError",
+    "MemoryCorruptionError",
+    "MemoryDeniedError",
+    "MemoryDisabledError",
+    "MemoryError",
+    "MemoryLimits",
+    "MemoryNotFoundError",
+    "MemoryQuotaError",
+    "MemoryStore",
+    "MemoryValidationError",
     "MemoryAuditOutcome",
     "MemoryOrigin",
     "MemoryPermission",
@@ -82,6 +118,7 @@ __all__ = [
     "Sensitivity",
     "Trust",
     "TrustedMemoryRecord",
+    "backup_database",
     "build_audit_event",
     "canonical_json",
     "check_expected_revision",
@@ -90,6 +127,9 @@ __all__ = [
     "mint_trusted_record",
     "new_memory_id",
     "prepare_update",
+    "restore_database",
     "role_for_principal",
+    "trusted_record_from_fields",
     "validate_transition",
+    "verify_backup",
 ]

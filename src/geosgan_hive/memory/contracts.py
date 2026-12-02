@@ -15,6 +15,7 @@ Integrity: canonical JSON serialization + sha256. A digest proves INTEGRITY
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
@@ -24,6 +25,17 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class MemoryContractError(ValueError):
+    """Contract violation (forged trusted fields, guarded deserialization, ...)."""
+
+
+#: M2-A guard: True only inside mint_trusted_record()/trusted_record_from_fields().
+#: Blocks ACCIDENTAL untrusted deserialization of TrustedMemoryRecord (API JSON,
+#: model output, ...). Honest boundary: arbitrary TRUSTED Python code can always
+#: bypass this — no constructor-level isolation from trusted code is claimed.
+_MINTING: contextvars.ContextVar[bool] = contextvars.ContextVar("_minting", default=False)
 
 # ---- identifiers ---------------------------------------------------------------
 
@@ -74,6 +86,17 @@ class RetentionPolicy(StrEnum):
     PROJECT = "project"              # lives while the project lives
     EXPIRING = "expiring"            # expires_at required
     PERMANENT = "permanent"          # explicit user choice; still deletable
+
+
+class LifecycleState(StrEnum):
+    """Lifecycle states (defined here so contracts can embed them without a
+    circular import; re-exported by lifecycle.py)."""
+
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+    FORGOTTEN = "forgotten"
+    DELETED = "deleted"
+    EXPIRED = "expired"
 
 
 # ---- stable principal identity -----------------------------------------------------
@@ -151,7 +174,7 @@ class MemoryRecordInput(BaseModel):
     constructor may set (owner, origin trust, consent, permissions, retrieval
     eligibility) are ABSENT by design — their presence is a validation error."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     memory_type: MemoryType
     content: str | None = None       # bounded textual summary
@@ -208,7 +231,16 @@ class MemoryRecordInput(BaseModel):
 # ---- trusted internal record ---------------------------------------------------------
 
 class TrustedMemoryRecord(BaseModel):
-    """Trusted internal memory record. Construct ONLY via mint_trusted_record."""
+    """Trusted internal memory record. Construct ONLY via mint_trusted_record()
+    or trusted_record_from_fields() (digest-verified load).
+
+    M2-A guards: model_validate / model_construct are REFUSED outside the mint
+    context, and model_copy is refused entirely (a frozen trusted record is
+    never mutated by copy — use lifecycle.prepare_update). All nested payload
+    fields are immutable scalars/strings (provenance is stored as canonical
+    JSON text), so the frozen contract cannot hold mutable nested structures
+    that would invalidate the integrity digest.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -216,6 +248,7 @@ class TrustedMemoryRecord(BaseModel):
     owner: str                      # STABLE principal id (Principal.id)
     project_id: str | None
     memory_type: MemoryType
+    state: LifecycleState = LifecycleState.ACTIVE
     origin: MemoryOrigin
     trust: Trust
     sensitivity: Sensitivity
@@ -251,6 +284,44 @@ class TrustedMemoryRecord(BaseModel):
             raise ValueError("integrity_sha256 must be 64 hex chars")
         return v
 
+    @field_validator("state")
+    @classmethod
+    def _state(cls, v):
+        return LifecycleState(v)
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kw: Any) -> TrustedMemoryRecord:
+        if not _MINTING.get():
+            raise MemoryContractError(
+                "TrustedMemoryRecord cannot be deserialized from untrusted data; "
+                "use mint_trusted_record() or trusted_record_from_fields()"
+            )
+        return super().model_validate(obj, **kw)
+
+    @classmethod
+    def model_validate_json(cls, data: str | bytes, **kw: Any) -> TrustedMemoryRecord:
+        if not _MINTING.get():
+            raise MemoryContractError(
+                "TrustedMemoryRecord cannot be deserialized from untrusted JSON; "
+                "use mint_trusted_record() or trusted_record_from_fields()"
+            )
+        return super().model_validate_json(data, **kw)
+
+    @classmethod
+    def model_construct(cls, *args: Any, **kw: Any) -> TrustedMemoryRecord:
+        if not _MINTING.get():
+            raise MemoryContractError(
+                "TrustedMemoryRecord cannot be constructed unvalidated; "
+                "use mint_trusted_record() or trusted_record_from_fields()"
+            )
+        return super().model_construct(*args, **kw)
+
+    def model_copy(self, *, update: dict | None = None, deep: bool = False) -> TrustedMemoryRecord:
+        raise MemoryContractError(
+            "frozen trusted records are never copied with updates; "
+            "use lifecycle.prepare_update() for a new revision"
+        )
+
 
 def canonical_json(obj: Any) -> str:
     """Canonical serialization: sorted keys, compact separators, UTF-8 text."""
@@ -277,8 +348,8 @@ def mint_trusted_record(*, actor: Principal, inp: MemoryRecordInput,
     verified it (M2+). Repetition NEVER raises trust."""
     if not isinstance(actor, Principal):
         raise ValueError("actor must be a Principal")
-    if actor.kind == "user" and origin is not MemoryOrigin.USER:
-        raise ValueError("user actor can only mint user-origin records")
+    if actor.kind in ("user", "client") and origin is not MemoryOrigin.USER:
+        raise ValueError("user/client actors can only mint user-origin records")
     if actor.kind in ("agent", "supervisor") and origin not in (
             MemoryOrigin.AGENT_SUMMARY, MemoryOrigin.INFERRED):
         raise ValueError("agents cannot self-assign trusted origins")
@@ -298,6 +369,7 @@ def mint_trusted_record(*, actor: Principal, inp: MemoryRecordInput,
         "owner": actor.id,
         "project_id": inp.project_id,
         "memory_type": inp.memory_type.value,
+        "state": LifecycleState.ACTIVE.value,
         "origin": origin.value,
         "trust": trust.value,
         "sensitivity": inp.sensitivity.value,
@@ -313,4 +385,29 @@ def mint_trusted_record(*, actor: Principal, inp: MemoryRecordInput,
         "retrievable": bool(retrievable),
     }
     digest = integrity_digest(fields)
-    return TrustedMemoryRecord(**fields, integrity_sha256=digest)
+    token = _MINTING.set(True)
+    try:
+        return TrustedMemoryRecord(**fields, integrity_sha256=digest)
+    finally:
+        _MINTING.reset(token)
+
+
+def trusted_record_from_fields(fields: dict[str, Any]) -> TrustedMemoryRecord:
+    """TRUSTED load path: verify the canonical integrity digest over the given
+    fields FIRST (fail closed on mismatch/corruption), then construct under the
+    mint guard. `fields` must contain every record field including
+    integrity_sha256. Never accepts caller-forged trusted metadata: the digest
+    must match the canonical serialization of the fields themselves."""
+    if not isinstance(fields, dict):
+        raise MemoryContractError("fields must be a dict")
+    digest = fields.get("integrity_sha256")
+    if not isinstance(digest, str):
+        raise MemoryContractError("missing integrity_sha256")
+    recomputed = integrity_digest({k: v for k, v in fields.items() if k != "integrity_sha256"})
+    if not secrets.compare_digest(recomputed, digest):
+        raise MemoryContractError("integrity digest mismatch — record corrupted; failing closed")
+    token = _MINTING.set(True)
+    try:
+        return TrustedMemoryRecord.model_validate(fields)
+    finally:
+        _MINTING.reset(token)

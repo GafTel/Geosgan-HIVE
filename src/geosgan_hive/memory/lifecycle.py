@@ -29,18 +29,20 @@ Deletion effects (documented contract for M2+ storage; NOT implemented in M1):
 
 from __future__ import annotations
 
-from enum import StrEnum
 from typing import Any
 
-from .contracts import integrity_digest
+from .contracts import LifecycleState, integrity_digest
 
-
-class LifecycleState(StrEnum):
-    ACTIVE = "active"
-    ARCHIVED = "archived"
-    FORGOTTEN = "forgotten"
-    DELETED = "deleted"
-    EXPIRED = "expired"
+__all__ = [
+    "DELETION_EFFECTS",
+    "RETRIEVABLE_STATES",
+    "LifecycleError",
+    "LifecycleState",
+    "check_expected_revision",
+    "is_retrievable",
+    "prepare_update",
+    "validate_transition",
+]
 
 
 class LifecycleError(ValueError):

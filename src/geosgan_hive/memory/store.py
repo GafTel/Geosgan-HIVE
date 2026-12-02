@@ -1,0 +1,842 @@
+"""M2 durable memory repository on the existing SQLite infrastructure (v14).
+
+Design rules:
+- Thin layer over the SAME database CheckpointStore uses (schema v14 memory
+  tables). No parallel engine. Construct via `MemoryStore(path)` (own
+  connection — cross-process safe) or `MemoryStore(store=cp)` (shared).
+- Every public operation is ONE atomic BEGIN IMMEDIATE transaction containing
+  the record change + revision row + FTS index update + audit row.
+- Authorization ALWAYS goes through MemoryPolicy with a trusted
+  MemoryActorContext: role is derived from the principal, run scope from a
+  trusted run_id, membership from an injected oracle, ownership from the
+  principal. No caller-supplied role/ownership/scope flags exist here.
+- Ownership is bound at mint time (owner = ctx.principal.id); agents/API
+  clients can never supply it.
+- Integrity: every load recomputes the canonical sha256 digest and FAILS
+  CLOSED (MemoryCorruptionError) on mismatch; corrupted records are never
+  returned.
+- Expiration is evaluated against the store's TRUSTED clock only.
+- Optimistic concurrency: exact expected_revision; one winner, explicit
+  MemoryConflictError for losers; no partial writes, no silent lost updates,
+  no automatic replay.
+- FTS5 is optional: index maintained transactionally when available;
+  otherwise bounded fallback (base-table listing only). Index content is
+  NEVER trusted for authorization or lifecycle — those are enforced on the
+  base table.
+- Disabled by default (`enabled=False` refuses every operation and persists
+  nothing).
+- Sensitive persistence stays disabled (contract refuses it); working memory
+  is never persisted (contract refuses it).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from .. import checkpoints
+from ..checkpoints import SCHEMA_VERSION, CheckpointStore
+from ..tool_gateway import _SECRET_PATTERNS  # reuse the existing secret shapes
+from .audit import MemoryAuditOutcome, build_audit_event
+from .context import MemoryActorContext
+from .contracts import (
+    MAX_CONTENT_BYTES,
+    MemoryContractError,
+    MemoryOrigin,
+    MemoryRecordInput,
+    Trust,
+    TrustedMemoryRecord,
+    mint_trusted_record,
+    trusted_record_from_fields,
+)
+from .lifecycle import (
+    LifecycleState,
+    check_expected_revision,
+    is_retrievable,
+    prepare_update,
+    validate_transition,
+)
+from .policy import MemoryPermission, MemoryPolicy
+
+
+class MemoryError(RuntimeError):
+    """Base error for the memory store."""
+
+
+class MemoryDisabledError(MemoryError):
+    """The memory engine is disabled (default): nothing is read or written."""
+
+
+class MemoryDeniedError(MemoryError):
+    """Authorization denial (policy). Carries a structured reason_code."""
+
+    def __init__(self, reason_code: str, message: str = ""):
+        super().__init__(message or reason_code)
+        self.reason_code = reason_code
+
+
+class MemoryValidationError(MemoryError):
+    """Contract validation failure (distinct from authorization denial)."""
+
+
+class MemoryNotFoundError(MemoryError):
+    pass
+
+
+class MemoryConflictError(MemoryError):
+    """Optimistic-concurrency conflict (expected_revision mismatch)."""
+
+
+class MemoryCorruptionError(MemoryError):
+    """Integrity digest mismatch — fail closed, never return the record."""
+
+
+class MemoryQuotaError(MemoryError):
+    """A configured storage limit would be exceeded. Explicit; NEVER silently
+    evicts an active user memory to make room."""
+
+
+@dataclass(frozen=True)
+class MemoryLimits:
+    """Bounded retention / storage limits, enforced atomically in the write
+    transaction. Byte limits count UTF-8 content bytes."""
+
+    max_content_bytes: int = MAX_CONTENT_BYTES
+    max_records_global: int = 100_000
+    max_records_per_owner: int = 10_000
+    max_bytes_per_owner: int = 20 * 1024 * 1024
+    max_bytes_per_project: int = 50 * 1024 * 1024
+    max_revisions_per_memory: int = 100
+    max_audit_rows: int = 100_000
+    sweep_batch: int = 500
+    max_list: int = 200
+
+
+_RECORD_COLS = (
+    "memory_id", "owner", "project_id", "memory_type", "state", "origin", "trust",
+    "sensitivity", "retention", "content", "source_ref", "provenance_json",
+    "created_at", "updated_at", "expires_at", "revision", "parent_id",
+    "retrievable", "integrity_sha256",
+)
+
+_INSERT_SQL = (
+    "INSERT INTO memories (" + ",".join(_RECORD_COLS) + ") VALUES ("
+    + ",".join("?" for _ in _RECORD_COLS) + ")"
+)
+
+
+class MemoryStore:
+    """Durable memory repository (schema v14). Disabled by default."""
+
+    def __init__(
+        self,
+        path: str | None = None,
+        *,
+        store: CheckpointStore | None = None,
+        enabled: bool = False,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        limits: MemoryLimits | None = None,
+        require_fts: bool | None = None,
+    ) -> None:
+        self._clock = clock
+        self._limits = limits or MemoryLimits()
+        self._policy = MemoryPolicy()
+        self._lock = threading.Lock()  # replaced by store._lock when store= is used
+        self.enabled = bool(enabled)
+        if store is not None and path is not None:
+            raise ValueError("pass either path or store, not both")
+        if store is not None:
+            self.path = store.path
+            self._conn = store._conn
+            self._lock = store._lock  # share the store's lock: same connection
+            self._owns_conn = False
+        else:
+            if path is None:
+                raise ValueError("path or store required")
+            self.path = str(path)
+            self._conn = sqlite3.connect(self.path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._owns_conn = True
+            self._require_v14()
+        # FTS5 mode: requested override wins; otherwise runtime capability AND
+        # the index table must both be present (a DB indexed on another
+        # machine, opened here without FTS5, runs in fallback mode)
+        if require_fts is not None:
+            self._fts = bool(require_fts) and self._fts_table_exists()
+        else:
+            # module-attribute call so tests can monkeypatch the capability
+            self._fts = checkpoints._fts5_available() and self._fts_table_exists()
+
+    # ---- infrastructure -----------------------------------------------------
+
+    def _require_v14(self) -> None:
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'"
+        ).fetchone()
+        if row is None:
+            raise MemoryError("no schema_version in meta — not a HIVE database")
+        v = int(row["value"])
+        if v > SCHEMA_VERSION:
+            raise MemoryError(f"schema_version {v} > supported {SCHEMA_VERSION}")
+        if v < SCHEMA_VERSION:
+            raise MemoryError(
+                f"schema_version {v} < {SCHEMA_VERSION}: open the database with "
+                "CheckpointStore first so the v14 migration runs"
+            )
+        if not self._table_exists("memories"):
+            raise MemoryError("memory tables missing — open with CheckpointStore first")
+
+    def _table_exists(self, name: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        return row is not None
+
+    def _fts_table_exists(self) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories_fts'"
+        ).fetchone()
+        return row is not None
+
+    @property
+    def fts_enabled(self) -> bool:
+        return self._fts
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _now_iso(self) -> str:
+        return self._now().isoformat()
+
+    def _check_enabled(self) -> None:
+        if not self.enabled:
+            raise MemoryDisabledError(
+                "memory engine is disabled by default; enable it explicitly"
+            )
+
+    @contextmanager
+    def _txn(self) -> Iterator[sqlite3.Connection]:
+        """One atomic BEGIN IMMEDIATE transaction; rollback on any error."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def close(self) -> None:
+        if self._owns_conn:
+            with self._lock:
+                self._conn.close()
+
+    # ---- audit ---------------------------------------------------------------
+
+    def _audit(
+        self,
+        conn: sqlite3.Connection,
+        ctx: MemoryActorContext | None,
+        op: MemoryPermission,
+        outcome: MemoryAuditOutcome,
+        reason_code: str,
+        *,
+        memory_id: str | None = None,
+        integrity_sha256: str | None = None,
+        detail: str = "",
+    ) -> None:
+        """Bounded structured audit row in the SAME transaction. Actor is the
+        trusted context principal (never caller-forged); detail is bounded +
+        redacted by the contract; free text is secondary to reason_code."""
+        actor = ctx.principal.id if ctx is not None else "system:store"
+        ev = build_audit_event(
+            now=self._now(), op=op, actor=_system_actor(actor), outcome=outcome,
+            scope="global", reason_code=reason_code, memory_id=memory_id,
+            integrity_sha256=integrity_sha256, detail=detail,
+        )
+        conn.execute(
+            "INSERT INTO memory_audit (memory_id, op, actor, outcome, scope, "
+            "reason_code, detail, integrity_sha256, at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (ev.memory_id, ev.op.value, ev.actor, ev.outcome.value, ev.scope,
+             ev.reason_code, ev.detail, ev.integrity_sha256, ev.occurred_at),
+        )
+        # bounded audit growth: keep the newest max_audit_rows (metadata only)
+        conn.execute(
+            "DELETE FROM memory_audit WHERE seq NOT IN "
+            "(SELECT seq FROM memory_audit ORDER BY seq DESC LIMIT ?)",
+            (self._limits.max_audit_rows,),
+        )
+
+    # ---- row mapping ----------------------------------------------------------
+
+    @staticmethod
+    def _row_to_fields(row: sqlite3.Row) -> dict[str, Any]:
+        fields = {c: row[c] for c in _RECORD_COLS}
+        fields["retrievable"] = bool(fields["retrievable"])
+        return fields
+
+    def _load_record(self, conn: sqlite3.Connection, memory_id: str) -> TrustedMemoryRecord:
+        """Load + digest-verify (fail closed on corruption)."""
+        row = conn.execute(
+            "SELECT * FROM memories WHERE memory_id=?", (memory_id,)
+        ).fetchone()
+        if row is None:
+            raise MemoryNotFoundError(f"memory {memory_id!r} not found")
+        try:
+            return trusted_record_from_fields(self._row_to_fields(row))
+        except MemoryContractError as e:
+            raise MemoryCorruptionError(str(e)) from e
+
+    @staticmethod
+    def _record_values(rec: TrustedMemoryRecord) -> list[Any]:
+        d = rec.model_dump(mode="json")
+        return [d[c] for c in _RECORD_COLS]
+
+    # ---- FTS maintenance (transactional; never trusted for authz) --------------
+
+    def _fts_insert(self, conn: sqlite3.Connection, memory_id: str, content: str | None) -> None:
+        if self._fts and content:
+            conn.execute(
+                "INSERT INTO memories_fts (content, memory_id) VALUES (?, ?)",
+                (content, memory_id),
+            )
+
+    def _fts_delete(self, conn: sqlite3.Connection, memory_id: str) -> None:
+        if self._fts:
+            conn.execute("DELETE FROM memories_fts WHERE memory_id=?", (memory_id,))
+
+    def index_consistency(self) -> dict[str, int]:
+        """Compare base-table indexed rows vs FTS rows (diagnostic only)."""
+        with self._lock:
+            base = self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE state='active' AND retrievable=1 "
+                "AND content IS NOT NULL"
+            ).fetchone()[0]
+            if not self._fts:
+                return {"base_indexed": base, "fts_indexed": -1, "consistent": -1}
+            fts = self._conn.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0]
+            return {"base_indexed": base, "fts_indexed": fts, "consistent": int(base == fts)}
+
+    def rebuild_index(self, *, batch: int = 1000) -> int:
+        """Rebuild the FTS index from the base table in bounded batches.
+        Maintenance operation; never runs in the background."""
+        self._check_enabled()
+        if not self._fts:
+            raise MemoryError("FTS5 not enabled in this runtime/store")
+        total = 0
+        with self._txn() as conn:
+            conn.execute("DELETE FROM memories_fts")
+            rows = conn.execute(
+                "SELECT memory_id, content FROM memories WHERE state='active' "
+                "AND retrievable=1 AND content IS NOT NULL"
+            ).fetchall()
+            for i in range(0, len(rows), batch):
+                for r in rows[i:i + batch]:
+                    conn.execute(
+                        "INSERT INTO memories_fts (content, memory_id) VALUES (?, ?)",
+                        (r["content"], r["memory_id"]),
+                    )
+                total += len(rows[i:i + batch])
+        return total
+
+    # ---- quota (atomic, inside the write transaction) ---------------------------
+
+    def _enforce_limits(self, conn: sqlite3.Connection, owner: str,
+                        project_id: str | None, content_bytes: int) -> None:
+        lim = self._limits
+        g = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        if g + 1 > lim.max_records_global:
+            raise MemoryQuotaError("global record limit reached")
+        o = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(length(CAST(content AS BLOB))),0) "
+            "FROM memories WHERE owner=?", (owner,)
+        ).fetchone()
+        if o[0] + 1 > lim.max_records_per_owner:
+            raise MemoryQuotaError("per-owner record limit reached")
+        if o[1] + content_bytes > lim.max_bytes_per_owner:
+            raise MemoryQuotaError("per-owner byte limit reached")
+        if project_id is not None and project_id != "global":
+            p = conn.execute(
+                "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM memories "
+                "WHERE project_id=?", (project_id,)
+            ).fetchone()[0]
+            if p + content_bytes > lim.max_bytes_per_project:
+                raise MemoryQuotaError("per-project byte limit reached")
+
+    # ---- policy gate -------------------------------------------------------------
+
+    def _authorize(
+        self,
+        conn: sqlite3.Connection,
+        ctx: MemoryActorContext,
+        op: MemoryPermission,
+        *,
+        record: TrustedMemoryRecord | None = None,
+        project_id: str | None = None,
+        reason_code: str = "ok",
+        detail: str = "",
+    ) -> None:
+        """Deny -> audit DENIED + raise MemoryDeniedError. Never relies on
+        caller-supplied role/scope/ownership: everything comes from ctx."""
+        if not isinstance(ctx, MemoryActorContext):
+            raise MemoryDeniedError("untrusted_context", "ctx must be a MemoryActorContext")
+        d = self._policy.allows(
+            ctx.role, ctx.principal, op, record=record, project_id=project_id,
+            in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+        )
+        if not d.allow:
+            self._audit(conn, ctx, op, MemoryAuditOutcome.DENIED, "policy_denied",
+                        memory_id=record.memory_id if record else None,
+                        detail=d.reason[:512])
+            raise MemoryDeniedError("policy_denied", d.reason)
+        if detail:
+            self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, reason_code,
+                        memory_id=record.memory_id if record else None, detail=detail)
+
+    # ---- public operations --------------------------------------------------------
+
+    def create(
+        self,
+        ctx: MemoryActorContext,
+        inp: MemoryRecordInput | dict[str, Any],
+        *,
+        origin: MemoryOrigin | None = None,
+        trust: Trust | None = None,
+        retrievable: bool = True,
+    ) -> TrustedMemoryRecord:
+        """Authorized create. Ownership is bound to ctx.principal (never
+        caller-supplied). One atomic txn: quota + insert + revision + FTS + audit."""
+        self._check_enabled()
+        if isinstance(inp, dict):
+            try:
+                inp = MemoryRecordInput(**inp)
+            except ValidationError as e:
+                with self._txn() as conn:
+                    self._audit(conn, ctx, MemoryPermission.CREATE,
+                                MemoryAuditOutcome.VALIDATION_FAILED, "invalid_input",
+                                detail=str(e)[:512])
+                raise MemoryValidationError("invalid memory input") from e
+        if not isinstance(inp, MemoryRecordInput):
+            raise MemoryValidationError("inp must be MemoryRecordInput or dict")
+        if inp.content and _contains_secret(inp.content):
+            with self._txn() as conn:
+                self._audit(conn, ctx, MemoryPermission.CREATE,
+                            MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused",
+                            detail="content matches a known credential shape")
+            raise MemoryValidationError("credential-shaped content is refused")
+        actor = ctx.principal
+        if origin is None:
+            origin = (MemoryOrigin.USER if actor.kind in ("user", "client")
+                      else MemoryOrigin.AGENT_SUMMARY)
+        if trust is None:
+            trust = (Trust.USER_PROVIDED if actor.kind in ("user", "client")
+                     else Trust.OPERATOR_APPROVED if actor.kind == "operator"
+                     else Trust.UNVERIFIED)
+        content_bytes = len(inp.content.encode("utf-8")) if inp.content else 0
+        with self._txn() as conn:
+            self._authorize(conn, ctx, MemoryPermission.CREATE, project_id=inp.project_id)
+            try:
+                rec = mint_trusted_record(
+                    actor=actor, inp=inp, now=self._now(), origin=origin,
+                    trust=trust, retrievable=retrievable,
+                )
+            except (ValueError, MemoryContractError) as e:
+                self._audit(conn, ctx, MemoryPermission.CREATE,
+                            MemoryAuditOutcome.VALIDATION_FAILED, "mint_refused",
+                            detail=str(e)[:512])
+                raise MemoryValidationError(str(e)) from e
+            try:
+                self._enforce_limits(conn, rec.owner, rec.project_id, content_bytes)
+            except MemoryQuotaError as e:
+                self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.DENIED,
+                            "quota_exceeded", detail=str(e))
+                raise
+            conn.execute(_INSERT_SQL, self._record_values(rec))
+            self._insert_revision(conn, rec)
+            self._fts_insert(conn, rec.memory_id, rec.content)
+            self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.ALLOWED,
+                        "created", memory_id=rec.memory_id,
+                        integrity_sha256=rec.integrity_sha256)
+        return rec
+
+    def _insert_revision(self, conn: sqlite3.Connection, rec: TrustedMemoryRecord) -> None:
+        conn.execute(
+            "INSERT INTO memory_revisions (memory_id, revision, state, content, "
+            "source_ref, provenance_json, updated_at, changed_by, integrity_sha256) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (rec.memory_id, rec.revision, rec.state.value, rec.content, rec.source_ref,
+             rec.provenance_json, rec.updated_at, rec.owner, rec.integrity_sha256),
+        )
+        # bounded revision history: keep the newest max_revisions_per_memory
+        conn.execute(
+            "DELETE FROM memory_revisions WHERE memory_id=? AND revision NOT IN "
+            "(SELECT revision FROM memory_revisions WHERE memory_id=? "
+            "ORDER BY revision DESC LIMIT ?)",
+            (rec.memory_id, rec.memory_id, self._limits.max_revisions_per_memory),
+        )
+
+    def _is_expired(self, rec: TrustedMemoryRecord) -> bool:
+        if rec.expires_at is None:
+            return False
+        try:
+            return datetime.fromisoformat(rec.expires_at) <= self._now()
+        except ValueError:
+            return True  # unparseable expiry fails closed
+
+    def get(self, ctx: MemoryActorContext, memory_id: str) -> TrustedMemoryRecord | None:
+        """Authorized get. Returns None for missing, unauthorized, non-active,
+        non-retrievable or expired records (existence of unauthorized records is
+        not leaked). Operator may inspect any state. Digest-verified load."""
+        self._check_enabled()
+        try:
+            with self._txn() as conn:
+                return self._get_inner(conn, ctx, memory_id)
+        except MemoryCorruptionError:
+            # audit the fail-closed corruption in a SEPARATE txn (the first one
+            # rolled back with the raise)
+            with self._txn() as conn:
+                self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.DENIED,
+                            "corruption_fail_closed", memory_id=memory_id)
+            raise
+
+    def _get_inner(self, conn: sqlite3.Connection, ctx: MemoryActorContext,
+                   memory_id: str) -> TrustedMemoryRecord | None:
+        try:
+            rec = self._load_record(conn, memory_id)
+        except MemoryNotFoundError:
+            return None
+        # lazy expiry against the TRUSTED clock (same txn as the read)
+        if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
+                and self._is_expired(rec):
+            rec = self._apply_expiry(conn, ctx, rec)
+        d = self._policy.allows(
+            ctx.role, ctx.principal, MemoryPermission.READ, record=rec,
+            in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+        )
+        if not d.allow:
+            self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.DENIED,
+                        "policy_denied", memory_id=memory_id, detail=d.reason[:512])
+            return None
+        if ctx.role.value != "operator" and (
+                rec.state is not LifecycleState.ACTIVE
+                or not rec.retrievable or not is_retrievable(rec.state)):
+            self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.DENIED,
+                        "not_retrievable", memory_id=memory_id)
+            return None
+        return rec
+
+    def _apply_expiry(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext | None, rec: TrustedMemoryRecord,
+    ) -> TrustedMemoryRecord:
+        fields = rec.model_dump(mode="json")
+        fields["state"] = LifecycleState.EXPIRED.value
+        fields["retrievable"] = False
+        new = prepare_update(fields, expected_revision=rec.revision, updated_at=self._now_iso())
+        new["state"] = LifecycleState.EXPIRED.value
+        new["retrievable"] = False
+        new["integrity_sha256"] = _recompute(new)
+        self._write_record(conn, new)
+        self._fts_delete(conn, rec.memory_id)
+        self._insert_revision(conn, _record_from_fields(new))
+        self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.ALLOWED,
+                    "expired", memory_id=rec.memory_id, integrity_sha256=new["integrity_sha256"])
+        return _record_from_fields(new)
+
+    def update(
+        self,
+        ctx: MemoryActorContext,
+        memory_id: str,
+        inp: MemoryRecordInput | dict[str, Any],
+        *,
+        expected_revision: int,
+    ) -> TrustedMemoryRecord:
+        """Authorized update with EXACT optimistic concurrency. One winner per
+        revision; losers get MemoryConflictError. No partial writes."""
+        self._check_enabled()
+        if isinstance(inp, dict):
+            try:
+                inp = MemoryRecordInput(**inp)
+            except ValidationError as e:
+                raise MemoryValidationError("invalid memory input") from e
+        with self._txn() as conn:
+            rec = self._load_record(conn, memory_id)  # raises NotFound/Corruption
+            if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
+                    and self._is_expired(rec):
+                rec = self._apply_expiry(conn, ctx, rec)
+            self._authorize(conn, ctx, MemoryPermission.UPDATE, record=rec)
+            if rec.state is not LifecycleState.ACTIVE:
+                self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
+                            "not_active", memory_id=memory_id)
+                raise MemoryDeniedError("not_active", "only active memories can be updated")
+            if inp.memory_type is not rec.memory_type:
+                raise MemoryValidationError("memory_type is immutable")
+            if inp.sensitivity is not rec.sensitivity:
+                raise MemoryValidationError("sensitivity cannot change via update")
+            if inp.project_id != rec.project_id:
+                raise MemoryValidationError("project scope is immutable")
+            if inp.content and _contains_secret(inp.content):
+                self._audit(conn, ctx, MemoryPermission.UPDATE,
+                            MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused",
+                            memory_id=memory_id,
+                            detail="content matches a known credential shape")
+                raise MemoryValidationError("credential-shaped content is refused")
+            try:
+                check_expected_revision(rec.revision, expected_revision)
+            except Exception as e:
+                self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
+                            "revision_conflict", memory_id=memory_id, detail=str(e)[:512])
+                raise MemoryConflictError(str(e)) from e
+            fields = rec.model_dump(mode="json")
+            fields["content"] = inp.content
+            fields["source_ref"] = inp.source_ref
+            fields["provenance_json"] = _canonical(inp.provenance)
+            fields["retention"] = inp.retention.value
+            fields["expires_at"] = (
+                (self._now() + _delta(inp.expires_in_seconds)).isoformat()
+                if inp.retention.value == "expiring" else None
+            )
+            new = prepare_update(fields, expected_revision=expected_revision,
+                                 updated_at=self._now_iso())
+            self._write_record(conn, new)
+            self._fts_delete(conn, memory_id)
+            self._fts_insert(conn, memory_id, new["content"])
+            self._insert_revision(conn, _record_from_fields(new))
+            self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.ALLOWED,
+                        "updated", memory_id=memory_id,
+                        integrity_sha256=new["integrity_sha256"])
+        return _record_from_fields(new)
+
+    def transition(
+        self,
+        ctx: MemoryActorContext,
+        memory_id: str,
+        target: LifecycleState,
+        *,
+        expected_revision: int,
+    ) -> TrustedMemoryRecord | None:
+        """Authorized lifecycle transition (archive / forget / delete / expire).
+        Semantics:
+        - archive: state=archived, content kept, removed from index, not retrievable
+        - forget:  state=forgotten, content NULLed, revisions + index purged
+                   (raw content not retained), tombstone row kept
+        - delete:  row removed (revisions cascade), index purged, audit keeps
+                   id+digest only
+        - expire:  state=expired, content kept, removed from index, not retrievable
+        """
+        self._check_enabled()
+        target = LifecycleState(target)
+        op = {
+            LifecycleState.ARCHIVED: MemoryPermission.ARCHIVE,
+            LifecycleState.FORGOTTEN: MemoryPermission.FORGET,
+            LifecycleState.DELETED: MemoryPermission.DELETE,
+            LifecycleState.EXPIRED: MemoryPermission.ARCHIVE,  # system expiry
+        }[target]
+        with self._txn() as conn:
+            rec = self._load_record(conn, memory_id)
+            if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
+                    and self._is_expired(rec) and target is not LifecycleState.EXPIRED:
+                rec = self._apply_expiry(conn, ctx, rec)
+            self._authorize(conn, ctx, op, record=rec)
+            try:
+                validate_transition(rec.state, target)
+                check_expected_revision(rec.revision, expected_revision)
+            except Exception as e:
+                self._audit(conn, ctx, op, MemoryAuditOutcome.DENIED,
+                            "invalid_transition" if "transition" in str(e) else "revision_conflict",
+                            memory_id=memory_id, detail=str(e)[:512])
+                if "transition" in str(e):
+                    raise MemoryValidationError(str(e)) from e
+                raise MemoryConflictError(str(e)) from e
+            if target is LifecycleState.DELETED:
+                self._fts_delete(conn, memory_id)
+                conn.execute("DELETE FROM memories WHERE memory_id=?", (memory_id,))
+                # revisions cascade (FK ON DELETE CASCADE)
+                self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, "deleted",
+                            memory_id=memory_id, integrity_sha256=rec.integrity_sha256)
+                return None
+            fields = rec.model_dump(mode="json")
+            new = prepare_update(fields, expected_revision=expected_revision,
+                                 updated_at=self._now_iso())
+            new["state"] = target.value
+            new["retrievable"] = target is LifecycleState.ACTIVE
+            if target is LifecycleState.FORGOTTEN:
+                new["content"] = None  # purge raw content
+            new["integrity_sha256"] = _recompute(new)
+            self._write_record(conn, new)
+            self._fts_delete(conn, memory_id)
+            if target is LifecycleState.FORGOTTEN:
+                conn.execute("DELETE FROM memory_revisions WHERE memory_id=?", (memory_id,))
+            else:
+                self._insert_revision(conn, _record_from_fields(new))
+            self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, target.value,
+                        memory_id=memory_id, integrity_sha256=new["integrity_sha256"])
+        return _record_from_fields(new)
+
+    def sweep_expired(self, ctx: MemoryActorContext, *, batch: int | None = None) -> int:
+        """Bounded expiration sweep (explicit call; NO background sweeper).
+        Transitions active/archived rows past expires_at to expired, using the
+        trusted clock. Returns the number swept."""
+        self._check_enabled()
+        batch = min(batch or self._limits.sweep_batch, self._limits.sweep_batch)
+        swept = 0
+        with self._txn() as conn:
+            rows = conn.execute(
+                "SELECT memory_id FROM memories WHERE state IN ('active','archived') "
+                "AND expires_at IS NOT NULL LIMIT ?", (batch,)
+            ).fetchall()
+            for r in rows:
+                rec = self._load_record(conn, r["memory_id"])
+                if not self._is_expired(rec):
+                    continue
+                self._authorize(conn, ctx, MemoryPermission.ARCHIVE, record=rec,
+                                reason_code="sweep")
+                validate_transition(rec.state, LifecycleState.EXPIRED)
+                fields = rec.model_dump(mode="json")
+                new = prepare_update(fields, expected_revision=rec.revision,
+                                     updated_at=self._now_iso())
+                new["state"] = LifecycleState.EXPIRED.value
+                new["retrievable"] = False
+                new["integrity_sha256"] = _recompute(new)
+                self._write_record(conn, new)
+                self._fts_delete(conn, rec.memory_id)
+                self._insert_revision(conn, _record_from_fields(new))
+                self._audit(conn, ctx, MemoryPermission.ARCHIVE, MemoryAuditOutcome.ALLOWED,
+                            "expired", memory_id=rec.memory_id,
+                            integrity_sha256=new["integrity_sha256"])
+                swept += 1
+        return swept
+
+    def list(
+        self,
+        ctx: MemoryActorContext,
+        *,
+        project_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[TrustedMemoryRecord]:
+        """Bounded, authorization-pre-filtered listing. Default: the caller's
+        OWN global-scope active+retrievable, unexpired records. With project_id:
+        project listing, allowed only if the membership oracle permits.
+        Non-active / non-retrievable / expired records are never returned."""
+        self._check_enabled()
+        limit = max(1, min(limit, self._limits.max_list))
+        offset = max(0, offset)
+        now_iso = self._now_iso()
+        with self._txn() as conn:
+            if project_id is None:
+                d = self._policy.allows(
+                    ctx.role, ctx.principal, MemoryPermission.SEARCH,
+                    in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+                )
+                if not d.allow:
+                    self._audit(conn, ctx, MemoryPermission.SEARCH,
+                                MemoryAuditOutcome.DENIED, "policy_denied", detail=d.reason[:512])
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM memories WHERE owner=? AND (project_id IS NULL OR "
+                    "project_id='global') AND state='active' AND retrievable=1 AND "
+                    "(expires_at IS NULL OR expires_at > ?) ORDER BY memory_id "
+                    "LIMIT ? OFFSET ?",
+                    (ctx.principal.id, now_iso, limit, offset),
+                ).fetchall()
+            else:
+                d = self._policy.allows(
+                    ctx.role, ctx.principal, MemoryPermission.SEARCH, project_id=project_id,
+                    in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+                )
+                if not d.allow:
+                    self._audit(conn, ctx, MemoryPermission.SEARCH,
+                                MemoryAuditOutcome.DENIED, "policy_denied",
+                                detail=d.reason[:512])
+                    return []
+                rows = conn.execute(
+                    "SELECT * FROM memories WHERE project_id=? AND state='active' AND "
+                    "retrievable=1 AND (expires_at IS NULL OR expires_at > ?) "
+                    "ORDER BY memory_id LIMIT ? OFFSET ?",
+                    (project_id, now_iso, limit, offset),
+                ).fetchall()
+            out = []
+            for row in rows:
+                try:
+                    out.append(trusted_record_from_fields(self._row_to_fields(row)))
+                except MemoryContractError as e:
+                    raise MemoryCorruptionError(str(e)) from e
+            return out
+
+    def stats(self) -> dict[str, Any]:
+        """Bounded metadata-only statistics (no content)."""
+        with self._lock:
+            conn = self._conn
+            by_state = {
+                r["state"]: r["n"] for r in conn.execute(
+                    "SELECT state, COUNT(*) AS n FROM memories GROUP BY state")
+            }
+            content_bytes = conn.execute(
+                "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM memories"
+            ).fetchone()[0]
+            revisions = conn.execute("SELECT COUNT(*) FROM memory_revisions").fetchone()[0]
+            audit = conn.execute("SELECT COUNT(*) FROM memory_audit").fetchone()[0]
+            page = conn.execute("PRAGMA page_count").fetchone()[0]
+            psize = conn.execute("PRAGMA page_size").fetchone()[0]
+            return {
+                "enabled": self.enabled, "fts": self._fts, "by_state": by_state,
+                "content_bytes": content_bytes, "revisions": revisions,
+                "audit_rows": audit, "db_bytes": page * psize,
+            }
+
+    # ---- low-level write helpers -------------------------------------------------
+
+    def _write_record(self, conn: sqlite3.Connection, fields: dict[str, Any]) -> None:
+        cols = list(_RECORD_COLS)
+        conn.execute(
+            "UPDATE memories SET " + ",".join(f"{c}=?" for c in cols) + " WHERE memory_id=?",
+            [fields[c] for c in cols] + [fields["memory_id"]],
+        )
+
+
+# ---- module helpers -------------------------------------------------------------
+
+
+def _contains_secret(text: str) -> bool:
+    """Best-effort credential exclusion reusing the existing redactor patterns.
+    Regex CANNOT catch every secret shape — a mitigation, not a boundary."""
+    return any(p.search(text) for p in _SECRET_PATTERNS)
+
+
+def _system_actor(actor: str) -> str:
+    # audit actor must match the principal pattern; internal sweeps use a system id
+    if actor.startswith(("operator:", "user:", "agent:", "supervisor:", "client:")):
+        return actor
+    return "system:store"
+
+
+def _recompute(fields: dict[str, Any]) -> str:
+    from .contracts import integrity_digest
+
+    return integrity_digest({k: v for k, v in fields.items() if k != "integrity_sha256"})
+
+
+def _record_from_fields(fields: dict[str, Any]) -> TrustedMemoryRecord:
+    return trusted_record_from_fields(fields)
+
+
+def _canonical(obj: Any) -> str:
+    from .contracts import canonical_json
+
+    return canonical_json(obj)
+
+
+def _delta(seconds: int | None):
+    from datetime import timedelta
+
+    return timedelta(seconds=seconds or 0)

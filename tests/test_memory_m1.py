@@ -250,7 +250,7 @@ def test_trusted_record_rejects_token_digest_owner():
 
 def test_mint_origin_mapping_rules():
     # user actor can only mint user-origin records
-    with pytest.raises(ValueError, match="user actor"):
+    with pytest.raises(ValueError, match="user/client actors"):
         _mint(actor=ALICE, origin=MemoryOrigin.AGENT_SUMMARY, trust=Trust.UNVERIFIED)
     # agents cannot self-assign trusted origins
     with pytest.raises(ValueError, match="trusted origins"):

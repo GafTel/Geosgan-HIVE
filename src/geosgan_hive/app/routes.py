@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
-from ..checkpoints import ExecutionState
+from ..checkpoints import SCHEMA_VERSION, ExecutionState
 from .runtime import ApiRuntime
 from .security import error_body
 
@@ -131,7 +131,7 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
 
     @app.get("/v1/ready")
     def ready(auth=Depends(get_auth)):
-        return {"ready": True, "schema_version": 13, "version": __version__}
+        return {"ready": True, "schema_version": SCHEMA_VERSION, "version": __version__}
 
     @app.get("/v1/capabilities")
     def capabilities(auth=Depends(get_auth)):

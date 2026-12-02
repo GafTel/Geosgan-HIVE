@@ -18,7 +18,100 @@ from typing import Any
 
 from .errors import CheckpointError, QuotaExhaustedError
 
-SCHEMA_VERSION = 13
+#: v0.10.0 M2: schema v14 = v13 + additive memory tables (memories,
+#: memory_revisions, memory_audit, optional FTS5 index). v0.9.0 (SCHEMA_VERSION=13)
+#: refuses to open a v14 database (verified: the `v > SCHEMA_VERSION` check).
+SCHEMA_VERSION = 14
+
+#: v0.10.0 M2 (additive v13 -> v14): durable memory tables. Purely additive
+#: (IF NOT EXISTS); all v13 data preserved. The FTS5 virtual table lives in
+#: _MEMORY_FTS_SCHEMA and is created ONLY when the runtime SQLite has FTS5 —
+#: memory storage must never depend on FTS5 being compiled in.
+_MEMORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories (
+    memory_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    project_id TEXT,
+    memory_type TEXT NOT NULL CHECK (memory_type IN (
+        'working','conversational','episodic','semantic','procedural','project','preference')),
+    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN (
+        'active','archived','forgotten','deleted','expired')),
+    origin TEXT NOT NULL CHECK (origin IN (
+        'user','agent_summary','inferred','external_source','system')),
+    trust TEXT NOT NULL CHECK (trust IN (
+        'unverified','user_provided','operator_approved','source_verified')),
+    sensitivity TEXT NOT NULL DEFAULT 'internal' CHECK (sensitivity IN ('internal','sensitive')),
+    retention TEXT NOT NULL CHECK (retention IN ('project','expiring','permanent')),
+    content TEXT CHECK (content IS NULL OR length(CAST(content AS BLOB)) <= 4000),
+    source_ref TEXT,
+    provenance_json TEXT NOT NULL DEFAULT '{}'
+        CHECK (length(CAST(provenance_json AS BLOB)) <= 2048),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    parent_id TEXT,
+    retrievable INTEGER NOT NULL DEFAULT 1 CHECK (retrievable IN (0,1)),
+    integrity_sha256 TEXT NOT NULL CHECK (length(integrity_sha256) = 64)
+);
+CREATE INDEX IF NOT EXISTS idx_mem_owner ON memories (owner);
+CREATE INDEX IF NOT EXISTS idx_mem_project ON memories (project_id, state);
+CREATE INDEX IF NOT EXISTS idx_mem_state ON memories (state, retrievable);
+CREATE INDEX IF NOT EXISTS idx_mem_expiry ON memories (expires_at);
+CREATE TABLE IF NOT EXISTS memory_revisions (
+    memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    state TEXT NOT NULL,
+    content TEXT,
+    source_ref TEXT,
+    provenance_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    changed_by TEXT NOT NULL,
+    integrity_sha256 TEXT NOT NULL,
+    PRIMARY KEY (memory_id, revision)
+);
+CREATE TABLE IF NOT EXISTS memory_audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id TEXT,
+    op TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('allowed','denied','validation_failed')),
+    scope TEXT NOT NULL DEFAULT 'global',
+    reason_code TEXT NOT NULL DEFAULT 'unspecified',
+    detail TEXT NOT NULL DEFAULT '' CHECK (length(CAST(detail AS BLOB)) <= 512),
+    integrity_sha256 TEXT,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mem_audit_at ON memory_audit (at);
+CREATE INDEX IF NOT EXISTS idx_mem_audit_memory ON memory_audit (memory_id);
+"""
+
+#: created only when _fts5_available() — FTS5 is an optional capability
+_MEMORY_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content, memory_id UNINDEXED, tokenize='unicode61'
+);
+"""
+
+_FTS5_CACHE: bool | None = None
+
+
+def _fts5_available() -> bool:
+    """FTS5 capability detection against a throwaway in-memory database.
+    Cached per process. Never assumed: callers must handle False (bounded
+    fallback, no index)."""
+    global _FTS5_CACHE
+    if _FTS5_CACHE is None:
+        try:
+            probe = sqlite3.connect(":memory:")
+            try:
+                probe.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(x)")
+            finally:
+                probe.close()
+            _FTS5_CACHE = True
+        except sqlite3.Error:
+            _FTS5_CACHE = False
+    return _FTS5_CACHE
 
 #: Phase 3 (T4): durable tool-execution ledger + human approvals
 _LEDGER_SCHEMA = """
@@ -709,6 +802,7 @@ class CheckpointStore:
         persist_mode: PersistMode = PersistMode.METADATA_ONLY,
         lease_ttl_seconds: float = 60.0,
         utcnow: Callable[[], datetime] = lambda: datetime.now(UTC),
+        pre_migration_backup_dir: str | None = None,
     ) -> None:
         if lease_ttl_seconds <= 0:
             raise ValueError("lease_ttl_seconds must be > 0")
@@ -719,6 +813,10 @@ class CheckpointStore:
         self._lock = threading.Lock()
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        # v0.10.0 M2-C: when configured, a consistent snapshot via the SQLite
+        # Backup API is taken BEFORE any forward migration runs (never a raw
+        # copy of an active WAL file). Default None = no implicit backup.
+        self._pre_migration_backup_dir = pre_migration_backup_dir
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
@@ -739,6 +837,11 @@ class CheckpointStore:
             _exec_schema(self._conn, _ROUTING_SCHEMA)    # idempotent (IF NOT EXISTS)
             _exec_schema(self._conn, _CLOUD_EVIDENCE_SCHEMA)  # idempotent (IF NOT EXISTS)
             _exec_schema(self._conn, _SOURCES_SCHEMA)         # idempotent (IF NOT EXISTS)
+            _exec_schema(self._conn, _MEMORY_SCHEMA)          # idempotent (v14)
+            if _fts5_available():
+                # FTS5 is optional: only create the index when the runtime
+                # SQLite supports it (M2-F); never assume availability
+                _exec_schema(self._conn, _MEMORY_FTS_SCHEMA)
             row = self._conn.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
@@ -755,6 +858,14 @@ class CheckpointStore:
                         f"expected {SCHEMA_VERSION}; refusing to open an "
                         "incompatible store"
                     )
+                if v < SCHEMA_VERSION and self._pre_migration_backup_dir:
+                    # safe pre-migration snapshot; fails closed on error BEFORE
+                    # the transaction mutates anything durable
+                    self._conn.execute("ROLLBACK")
+                    from .memory.backup import backup_database
+
+                    backup_database(self.path, self._pre_migration_backup_dir)
+                    self._conn.execute("BEGIN IMMEDIATE")
                 while v < SCHEMA_VERSION:  # versioned forward migrations only
                     if v == 3:
                         self._migrate_3_to_4()
@@ -776,6 +887,8 @@ class CheckpointStore:
                         self._migrate_11_to_12()
                     elif v == 12:
                         self._migrate_12_to_13()
+                    elif v == 13:
+                        self._migrate_13_to_14()
                     else:
                         raise CheckpointError(
                             f"checkpoint database {self.path!r} has schema_version {v}, "
@@ -783,6 +896,12 @@ class CheckpointStore:
                             "incompatible store"
                         )
                     v += 1
+            # record the runtime FTS5 capability for this database
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('memory_fts5', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("1" if _fts5_available() else "0",),
+            )
         self._harden_permissions()
         self._recover_crashed()
 
@@ -942,6 +1061,22 @@ class CheckpointStore:
         _exec_schema(self._conn, _SOURCES_SCHEMA)
         self._conn.execute(
             "UPDATE meta SET value=? WHERE key='schema_version'", (str(13),)
+        )
+
+    def _migrate_13_to_14(self) -> None:
+        """v13 -> v14 (v0.10.0 M2): adds the durable memory tables (memories,
+        memory_revisions, memory_audit) and, only when the runtime SQLite has
+        FTS5, the lexical index memories_fts. Purely additive (IF NOT EXISTS);
+        ALL v13 data preserved; no existing table/column is altered or dropped.
+        Idempotent; runs inside the caller's open BEGIN IMMEDIATE transaction,
+        so an interrupted migration rolls back completely and is retried on the
+        next open. v0.9.0 (SCHEMA_VERSION=13) refuses to open the migrated file.
+        """
+        _exec_schema(self._conn, _MEMORY_SCHEMA)
+        if _fts5_available():
+            _exec_schema(self._conn, _MEMORY_FTS_SCHEMA)
+        self._conn.execute(
+            "UPDATE meta SET value=? WHERE key='schema_version'", (str(14),)
         )
 
     def _harden_permissions(self) -> None:
