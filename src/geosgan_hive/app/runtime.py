@@ -146,6 +146,18 @@ class ApiRuntime:
                      cancel_ev: threading.Event) -> None:
         from ..factory import build_team
 
+        # M7-B: queued-run cancellation — a cancel that arrived before the run
+        # row existed is durably marked; the worker creates the run straight
+        # into CANCELLED and never executes it (no silent execution after cancel)
+        if self.store.meta_get(f"cancelreq:{run_id}"):
+            try:
+                self.store.create_run(run_id=run_id, owner="api:cancelled",
+                                      task=task, agent=agent or "supervisor",
+                                      model=self.hive_config.supervisor.model)
+                self.store.cancel(run_id, reason="cancelled while queued (via API)")
+            except Exception:
+                pass
+            return
         try:
             supervisor, agents = build_team(
                 self.hive_config, self.llm_gateway, self.tracker,
@@ -169,15 +181,17 @@ class ApiRuntime:
             print(f"[hive-api] run {run_id} failed: {type(exc).__name__}", flush=True)
 
     def request_cancel(self, run_id: str) -> bool:
-        """Explicit cancellation only. Marks the run CANCELLED in the durable
-        store and signals the in-flight step; never restarts or duplicates."""
+        """Explicit cancellation only. Durable for queued runs (marker checked
+        by the worker before creation/execution) and immediate for running
+        ones (store CANCELLED + in-flight event). Never restarts or duplicates."""
+        self.store.meta_put(f"cancelreq:{run_id}", "1")
         ev = self._cancel_events.get(run_id)
         if ev is not None:
             ev.set()
         try:
             self.store.cancel(run_id, reason="cancelled via API")
         except Exception:
-            return False
+            return True  # queued run: the durable marker covers it
         return True
 
     # ---- bounded SSE stream registry -------------------------------------------

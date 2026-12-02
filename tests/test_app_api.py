@@ -817,3 +817,46 @@ async def test_api_zero_cost_gate(rt):
         # every configured agent model must pass the zero-cost gate (all ollama/*)
         for a in caps["agents"] + [caps["supervisor"]]:
             assert a["model"].startswith("ollama/")
+
+
+@pytest.mark.anyio
+async def test_queued_run_cancelled_before_worker_starts(tmp_path, monkeypatch):
+    """Cancel a run that is still QUEUED (worker busy): the durable marker makes
+    the worker create it straight into CANCELLED without executing it."""
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"max_concurrent_runs": 1,
+                                                          "max_pending_runs": 4})
+    executed = []
+    def llm_factory(agent):
+        executed.append(agent)
+        if agent == "supervisor":
+            return FakeLLM(handler=lambda msgs: json.dumps({"next": "FINISH",
+                                                           "answer": "done"}))
+        return FakeLLM(handler=lambda msgs: "ok")
+    rt.llm_factory = llm_factory
+    # occupy the single worker with a run we control
+    blocker = threading.Event()
+    def blocking_factory(agent):
+        if agent == "supervisor":
+            def sup(msgs):
+                blocker.wait(10)
+                return json.dumps({"next": "FINISH", "answer": "blocked done"})
+            return FakeLLM(handler=sup)
+        return FakeLLM(handler=lambda msgs: "ok")
+    rt.llm_factory = blocking_factory
+    async with make_client(rt) as c:
+        r = await c.post("/v1/runs", json={"task": "blocker", "idempotency_key": "q-0"})
+        assert r.status_code == 202
+        r = await c.post("/v1/runs", json={"task": "queued", "idempotency_key": "q-1"})
+        assert r.status_code == 202
+        qid = r.json()["run_id"]
+        rc = await c.post(f"/v1/runs/{qid}/cancel")
+        assert rc.status_code == 200  # queued cancel accepted (durable marker)
+        blocker.set()  # free the worker
+        import anyio
+        for _ in range(60):
+            row = rt.store.get(qid)
+            if row is not None and row.state in ("cancelled", "completed", "failed"):
+                break
+            await anyio.sleep(0.1)
+        assert row is not None and row.state == "cancelled"
+        assert "queued" == rt.store.get(qid).task

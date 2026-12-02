@@ -1,5 +1,43 @@
 # CHANGELOG
 
+## 0.9.0 - MCP & API Engine (branch feat/mcp-api-engine) — RELEASE CANDIDATE
+
+Built on v0.8.0 (main @ 6b86c5d). **Schema v13 unchanged** (no migration).
+Zero paid API consumption throughout; `ZERO_COST_RELEASE_LOCAL_PROVIDERS =
+("ollama",)` unchanged. All new network-facing surface is loopback-only and
+offline-tested.
+
+- M1: operator-controlled MCP configuration + capability contracts
+  (`config/mcp.example.yaml`, protocol pinned to 2025-06-18).
+- M2: secure MCP client/transports (experimental): pinned `mcp==1.30.0` (OSV:
+  0 known vulns at the pin), shielded sessions, streamable-HTTP + stdio
+  (experimental, Linux-only, PDEATHSIG, bounded stderr), wire/deadline caps,
+  loopback-fixture gating. Production dispatch stays BLOCKED.
+- M3: MCP tool gateway integration reusing ToolGateway/ToolPolicy/durable
+  budgets/lease fencing/audit — no parallel engine; untrusted-output marking.
+- M4: durable human approvals for mutating MCP ops (atomic consume+ledger,
+  single-use, exact binding; approval never overrides DENIED).
+- M5: external API consolidation audit (Wikimedia/Crossref/GitHub/World
+  Bank/Open-Meteo) + durable metadata-only API provenance (source registry).
+- M6: secure application API (`/v1`, optional `api` extra: exact-pinned
+  `fastapi==0.165.0` + `uvicorn==0.55.0`): loopback-only bind, bearer-token
+  auth (digests only persisted), operator/client roles, run-ownership
+  object-level auth, strict Host/Origin validation, body caps before parsing,
+  rate limits, bounded concurrency, redacted errors, idempotent submission
+  (durable, schema-v13 meta), explicit cancel, bounded SSE, sources/citations/
+  artifact downloads (sandbox-guarded, sha256-verified), usage summaries.
+  Docs disabled by default. No remote hosting in this release.
+- M7: final audit + release candidate: duplicate-auth-header rejection,
+  chunked/missing-Content-Length body caps, queued-run cancellation, crash
+  recovery for in-flight MCP executions (UNKNOWN, no auto-replay), locator
+  redaction incl. nested URLs + mailto, offline-fixture citation flags,
+  dependency audit (OSV + GHSA: 0 known vulns at all pinned versions),
+  resource gate (see docs/release-0.9.0.md), 16 offline demos.
+
+Optional extras: `mcp` (MCP SDK, exact pin), `api` (FastAPI+Uvicorn, exact
+pins), `docs` (document libraries). Core installs and runs without any extra.
+
+
 ## 0.8.0 - Web & Document Engine (branch feat/web-document-engine)
 
 Phase 6 (W1-W8), built on v0.7.0 (main @ 641bd90). Schema v12 -> v13

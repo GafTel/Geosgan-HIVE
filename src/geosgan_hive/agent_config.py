@@ -397,7 +397,7 @@ class ApiConfig(BaseModel):
     providers: list[ApiProviderConfig] = Field(default_factory=list)
     budgets: ApiBudgets = Field(default_factory=ApiBudgets)
     user_agent: str = Field(
-        default="GEOSGAN-HIVE/0.7.0 (https://github.com/GafTel/Geosgan-HIVE)",
+        default="GEOSGAN-HIVE/0.9.0 (https://github.com/GafTel/Geosgan-HIVE)",
         pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./()_+:-]{3,127}$",
         validate_default=True,
     )
