@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .contracts import (
     PRINCIPAL_ID_PATTERN,
     PROJECT_ID_PATTERN,
+    MemoryContractError,
     Principal,
     _check_text,
     canonical_json,
@@ -149,6 +150,23 @@ def mint_project(*, actor: Principal, inp: ProjectRecordInput, now: datetime,
         "updated_at": now.isoformat(),
     }
     return ProjectRecord(**fields, integrity_sha256=integrity_digest(fields))
+
+
+def project_from_fields(fields: dict) -> ProjectRecord:
+    """TRUSTED load path (M4B): verify the canonical integrity digest over the
+    record fields FIRST (fail closed on mismatch/corruption), then construct.
+    The digest proves INTEGRITY (bytes unchanged), never authenticity."""
+    if not isinstance(fields, dict):
+        raise MemoryContractError("fields must be a dict")
+    digest = fields.get("integrity_sha256")
+    if not isinstance(digest, str):
+        raise MemoryContractError("missing integrity_sha256")
+    recomputed = integrity_digest(
+        {k: v for k, v in fields.items() if k != "integrity_sha256"})
+    if not secrets.compare_digest(recomputed, digest):
+        raise MemoryContractError(
+            "integrity digest mismatch — project record corrupted; failing closed")
+    return ProjectRecord(**fields)
 
 
 # ---- limits -----------------------------------------------------------------------

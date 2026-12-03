@@ -1,16 +1,16 @@
 # GEOSGAN HIVE v0.10.0 — M4: Persistent Conversations and Projects
 
-Status: **contracts + pure policies + M3 residual fixes implemented; NO schema
-change** — schema v15 is **proposed below and NOT implemented** (separate
-authorization required, per the M4 gate). No persistence of projects or
-conversations in M4: v14 memory tables must not be overloaded, and `meta` must
-not hold conversation histories.
+Status: **contracts + pure policies + M3 residual fixes implemented in M4;
+schema v15 was PROPOSED in M4 and IMPLEMENTED in M4B** (explicitly authorized).
+See `docs/persistent-memory-engine-m4b.md` for the implemented design and the
+§B corrections below. No persistence shipped in M4 itself: v14 memory tables
+were not overloaded, and `meta` did not hold conversation histories.
 
 ## A. M3 residual review — confirmed defects fixed (failing-first)
 
 | Area | Defect / gap found | Fix |
 |---|---|---|
-| A1 | `source_ref` check was existence-only — a valid id could reference another owner's run-scoped source | `_source_accessible`: must be unexpired (trusted clock) AND (team-visible OR run owned by the principal via `runs.lease_owner`); cross-owner refused (test) |
+| A1 | `source_ref` check was existence-only — a valid id could reference another owner's run-scoped source | `_source_accessible`: must be unexpired (trusted clock) AND (team-visible OR run owned by the principal via the **durable `runs.owner`** — M4B-A1 corrected the initial `runs.lease_owner` binding, since the lease is temporary and changes on takeover); cross-owner refused (test) |
 | A1 | agent/supervisor `any_owner` global retrieval could read ANY user's global memory in a run | retrieval now bound to the run's authorized `project_id` on the trusted context; no project → own records only; operator unchanged. Membership revalidated inside the read txn (revocation test) |
 | A1 | nested deserialization could forge contexts/scopes | `__init__`/`model_validate`/`model_validate_json`/`model_construct` all refuse untrusted construction of `MemoryActorContext`/`RetrievalScope`/`TrustedMemoryRecord` (pydantic `Model(**data)` bypass found and closed) |
 | A2 | forged FTS row could make an unrelated authorized record a *candidate* (content was safe, candidacy was not) | search now compares `f.content` to base `m.content` and drops mismatches (`corrupt_skipped`), dedupes duplicate index rows by memory_id |
@@ -94,7 +94,42 @@ preserved; interrupted migration rolls back and retries; concurrent init
 serialized by `BEGIN IMMEDIATE`; rollback = drop new tables (safe only before
 data exists — requires a pre-migration Backup-API snapshot); tests: realistic
 v14 fixture, crash injection, cross-process concurrency, v14-open refusal by
-older clients. **Awaiting explicit authorization before any implementation.**
+older clients. **Authorized and implemented in M4B — see corrections below.**
+
+### B-corrections applied in M4B (supersede the proposal above)
+
+1. `conversations.project_id` uses **`ON DELETE RESTRICT`**, NOT
+   `ON DELETE SET NULL` — project deletion must never silently widen
+   conversation visibility or change ownership scope. Destructive project
+   deletion is **not implemented in M4B** (deferred to M7); archive is the
+   only terminal state.
+2. `integrity_sha256` is persisted for **projects, conversations AND messages**
+   (the proposal above omitted it on conversations); all loads verify the
+   canonical digest and fail closed.
+3. Bounded settings/refs enforced by CHECK on byte length
+   (`settings_json` ≤ 4096 B, `source_refs_json`/`artifact_refs_json` ≤ 2048 B,
+   `content` ≤ 16000 B); positive `seq`/`revision` CHECKs.
+4. `UNIQUE (conversation_id, seq)` AND `UNIQUE (conversation_id, idempotency_key)`
+   — atomic seq allocation plus duplicate-submission collapse.
+5. Owner membership is unique and consistent with project ownership (created
+   with the project; can never be removed or re-granted).
+6. Members/viewers cannot grant themselves elevated roles; the `owner` role
+   can never be granted via membership management (no ownership transfer in
+   M4B).
+7. `run_id`/`source_refs`/`artifact_refs` on messages are provenance pointers
+   with **no FK** — validated in the repository against trusted
+   ownership/scope (`runs.owner`, never the temporary `lease_owner`); never
+   cascade into memories/sources/artifacts/runs.
+8. `runs.owner` (durable run owner) is added in v15; `lease_owner` remains a
+   temporary execution lease and is never data ownership.
+9. Compatibility: **v14 runtimes REJECT schema v15** (the `v > SCHEMA_VERSION`
+   guard — verified by test); v15 is additive so v14 data is preserved.
+10. Existing **non-empty** databases require a **verified consistent
+    pre-migration backup** (SQLite Backup API, taken while holding the
+    BEGIN IMMEDIATE write lock); fresh empty databases need none. Backup
+    failure fails closed — the migration does not proceed. No automatic
+    backup deletion without explicit operator policy (`max_backups=None` =
+    keep all).
 
 ## C/D/E/G/H/I. Contracts implemented (pure, no storage)
 
@@ -144,5 +179,6 @@ consumption, zero model calls, zero live external requests**; no v15
 implementation, no agent integration, no API endpoints, no GUI, no version
 bump, no PR, main untouched.
 
-**STOPPING AT THE MIGRATION GATE: schema v15 design above requires explicit
-authorization before implementation.**
+**M4 stopped at the migration gate as designed; M4B (separately authorized)
+implemented v15 with the corrections above — see
+`docs/persistent-memory-engine-m4b.md`.**

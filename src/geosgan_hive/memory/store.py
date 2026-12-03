@@ -565,35 +565,7 @@ class MemoryStore:
 
     def _source_accessible(self, conn: sqlite3.Connection, source_id: str,
                            ctx: MemoryActorContext) -> bool:
-        """A source reference is a provenance pointer only. It is accessible
-        only if the source exists, is not expired (trusted clock), and is
-        either team-visible or owned by a run of this principal. Cross-owner
-        run-scoped sources are refused."""
-        row = conn.execute(
-            "SELECT s.visibility, s.expires_at, s.run_id FROM sources s "
-            "WHERE s.source_id=?", (source_id,)
-        ).fetchone()
-        if row is None:
-            return False
-        if row["expires_at"] is not None:
-            try:
-                if datetime.fromisoformat(row["expires_at"]) <= self._now():  # trusted store clock
-                    return False
-            except ValueError:
-                return False
-        if row["visibility"] == "team":
-            return True
-        run_id = row["run_id"]
-        if not run_id:
-            return False
-        # M4B-A1: run ownership is the DURABLE runs.owner column (v15), never
-        # the temporary execution lease (lease_owner is cleared on terminal
-        # states and changes on takeover — it must not imply data ownership)
-        owned = conn.execute(
-            "SELECT 1 FROM runs WHERE run_id=? AND owner=?",
-            (run_id, ctx.principal.id),
-        ).fetchone()
-        return owned is not None
+        return source_accessible(conn, source_id, ctx.principal.id, self._now())
 
     def _insert_revision(self, conn: sqlite3.Connection, rec: TrustedMemoryRecord) -> None:
         conn.execute(
@@ -1020,6 +992,40 @@ class MemoryStore:
 
 
 # ---- module helpers -------------------------------------------------------------
+
+
+def source_accessible(conn: sqlite3.Connection, source_id: str, principal_id: str,
+                      now: datetime) -> bool:
+    """Shared trusted check: a source reference is a provenance pointer only.
+    Accessible only if the source exists, is not expired (trusted clock), and
+    is either team-visible or owned by a run of this principal. Cross-owner
+    run-scoped sources are refused.
+
+    M4B-A1: run ownership is the DURABLE runs.owner column (v15), never the
+    temporary execution lease (lease_owner is cleared on terminal states and
+    changes on takeover — it must not imply data ownership)."""
+    row = conn.execute(
+        "SELECT s.visibility, s.expires_at, s.run_id FROM sources s "
+        "WHERE s.source_id=?", (source_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    if row["expires_at"] is not None:
+        try:
+            if datetime.fromisoformat(row["expires_at"]) <= now:  # trusted clock
+                return False
+        except ValueError:
+            return False
+    if row["visibility"] == "team":
+        return True
+    run_id = row["run_id"]
+    if not run_id:
+        return False
+    owned = conn.execute(
+        "SELECT 1 FROM runs WHERE run_id=? AND owner=?",
+        (run_id, principal_id),
+    ).fetchone()
+    return owned is not None
 
 
 def _contains_secret(text: str) -> bool:

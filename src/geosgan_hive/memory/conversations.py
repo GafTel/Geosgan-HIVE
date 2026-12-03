@@ -22,19 +22,28 @@ from .contracts import (
     PRINCIPAL_ID_PATTERN,
     PROJECT_ID_PATTERN,
     SOURCE_ID_REF_PATTERN,
+    MemoryContractError,
     Principal,
     _check_text,
+    canonical_json,
+    integrity_digest,
 )
 from .policy import PolicyDecision, Role, role_for_principal
 from .projects import ProjectRole
 
 CONVERSATION_ID_PATTERN = re.compile(r"^conv_[0-9a-f]{8,32}$")
 MESSAGE_ID_PATTERN = re.compile(r"^msg_[0-9a-f]{8,32}$")
+#: idempotency keys for duplicate-submission protection (future API binding);
+#: bound to conversation scope by UNIQUE(conversation_id, idempotency_key)
+IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 CONVERSATION_TITLE_MAX_BYTES = 200
 MAX_MESSAGE_BYTES = 16_000
 MAX_REFS_PER_MESSAGE = 16
 MAX_HISTORY_LIMIT = 200
+#: max UTF-8 bytes returned in ONE history page (explicit truncation at a
+#: message boundary, never mid-message)
+MAX_HISTORY_PAGE_BYTES = 256 * 1024
 
 
 def new_conversation_id() -> str:
@@ -86,6 +95,8 @@ class ConversationLimits(BaseModel):
     max_message_bytes: int = Field(default=MAX_MESSAGE_BYTES, ge=1, le=MAX_MESSAGE_BYTES)
     max_history_bytes: int = Field(default=4 * 1024 * 1024, ge=1024, le=2**31 - 1)
     max_history_page: int = Field(default=MAX_HISTORY_LIMIT, ge=1, le=MAX_HISTORY_LIMIT)
+    max_history_page_bytes: int = Field(default=MAX_HISTORY_PAGE_BYTES, ge=1024,
+                                        le=16 * 1024 * 1024)
 
 
 # ---- untrusted inputs ----------------------------------------------------------------
@@ -165,6 +176,9 @@ class ConversationRecord(BaseModel):
     revision: int = 1
     created_at: str
     updated_at: str
+    #: canonical integrity digest (integrity only, never authenticity);
+    #: computed by mint_conversation, verified by conversation_from_fields
+    integrity_sha256: str = ""
 
     @field_validator("conversation_id")
     @classmethod
@@ -197,6 +211,9 @@ class TrustedConversationMessage(BaseModel):
     artifact_refs: tuple[str, ...] = ()
     status: MessageStatus = MessageStatus.COMPLETE
     created_at: str
+    #: canonical integrity digest (integrity only, never authenticity);
+    #: computed by mint_message, verified by message_from_fields
+    integrity_sha256: str = ""
 
     @field_validator("message_id")
     @classmethod
@@ -238,13 +255,104 @@ def mint_message(
             raise ValueError("runtime roles require an agent/supervisor/operator author")
     if seq < 1:
         raise ValueError("seq must be >= 1")
+    fields = {
+        "message_id": message_id or new_message_id(),
+        "conversation_id": conversation.conversation_id,
+        "seq": seq,
+        "role": role.value,
+        "author": author.id,
+        "content": inp.content,
+        "run_id": run_id,
+        "source_refs": list(inp.source_refs),
+        "artifact_refs": list(inp.artifact_refs),
+        "status": status.value,
+        "created_at": now.isoformat(),
+    }
     return TrustedConversationMessage(
-        message_id=message_id or new_message_id(),
-        conversation_id=conversation.conversation_id,
-        seq=seq, role=role, author=author.id, content=inp.content, run_id=run_id,
-        source_refs=inp.source_refs, artifact_refs=inp.artifact_refs,
-        status=status, created_at=now.isoformat(),
+        **{k: v for k, v in fields.items()
+           if k not in ("role", "status", "source_refs", "artifact_refs")},
+        role=role, status=status,
+        source_refs=tuple(fields["source_refs"]),
+        artifact_refs=tuple(fields["artifact_refs"]),
+        integrity_sha256=integrity_digest(fields),
     )
+
+
+def mint_conversation(*, actor: Principal, inp: ConversationRecordInput, now: datetime,
+                      conversation_id: str | None = None) -> ConversationRecord:
+    """The ONLY way to build a trusted conversation record: owner = actor
+    (stable principal), status starts ACTIVE, revision 1, canonical digest."""
+    if not isinstance(actor, Principal):
+        raise ValueError("actor must be a Principal")
+    fields = {
+        "conversation_id": conversation_id or new_conversation_id(),
+        "owner": actor.id,
+        "project_id": inp.project_id,
+        "status": ConversationStatus.ACTIVE.value,
+        "title": inp.title,
+        "settings_json": canonical_json(inp.settings.model_dump(mode="json")),
+        "revision": 1,
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    return ConversationRecord(**fields, integrity_sha256=integrity_digest(fields))
+
+
+def conversation_from_fields(fields: dict) -> ConversationRecord:
+    """TRUSTED load path (M4B): verify the canonical integrity digest FIRST
+    (fail closed on mismatch/corruption), then construct. Digest proves
+    INTEGRITY, never authenticity."""
+    if not isinstance(fields, dict):
+        raise MemoryContractError("fields must be a dict")
+    digest = fields.get("integrity_sha256")
+    if not isinstance(digest, str):
+        raise MemoryContractError("missing integrity_sha256")
+    recomputed = integrity_digest(
+        {k: v for k, v in fields.items() if k != "integrity_sha256"})
+    if not secrets.compare_digest(recomputed, digest):
+        raise MemoryContractError(
+            "integrity digest mismatch — conversation record corrupted; failing closed")
+    return ConversationRecord(**fields)
+
+
+def message_from_fields(fields: dict) -> TrustedConversationMessage:
+    """TRUSTED load path (M4B): verify the canonical integrity digest FIRST
+    (fail closed), then construct. `source_refs`/`artifact_refs` must be given
+    as lists (JSON-parsed); tuples and lists canonicalize identically."""
+    if not isinstance(fields, dict):
+        raise MemoryContractError("fields must be a dict")
+    digest = fields.get("integrity_sha256")
+    if not isinstance(digest, str):
+        raise MemoryContractError("missing integrity_sha256")
+    norm = dict(fields)
+    norm["source_refs"] = list(fields.get("source_refs") or ())
+    norm["artifact_refs"] = list(fields.get("artifact_refs") or ())
+    recomputed = integrity_digest(
+        {k: v for k, v in norm.items() if k != "integrity_sha256"})
+    if not secrets.compare_digest(recomputed, digest):
+        raise MemoryContractError(
+            "integrity digest mismatch — message corrupted; failing closed")
+    return TrustedConversationMessage(
+        **{k: v for k, v in norm.items()
+           if k not in ("role", "status", "source_refs", "artifact_refs", "integrity_sha256")},
+        role=MessageRole(norm["role"]), status=MessageStatus(norm["status"]),
+        source_refs=tuple(norm["source_refs"]),
+        artifact_refs=tuple(norm["artifact_refs"]),
+        integrity_sha256=digest,
+    )
+
+
+class ConversationHistory(BaseModel):
+    """One bounded history page. No total-count or metadata leakage beyond the
+    authorized page itself; `truncated` marks explicit message-boundary cuts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    messages: tuple[TrustedConversationMessage, ...] = ()
+    has_more: bool = False
+    next_after_seq: int = 0   # pass as after_seq to fetch the next page
+    page_bytes: int = 0
+    truncated: bool = False
 
 
 # ---- pure deny-by-default conversation policy -------------------------------------------
@@ -255,6 +363,7 @@ class ConversationOperation(StrEnum):
     READ = "read"
     LIST = "list"
     RENAME = "rename"
+    UPDATE = "update"
     APPEND_USER = "append_user"
     APPEND_RUNTIME = "append_runtime"
     HISTORY = "history"
@@ -303,9 +412,11 @@ class ConversationPolicy:
                     return allow("viewer read")
                 return deny("viewer cannot modify")
             if mrole in (ProjectRole.OWNER, ProjectRole.MEMBER):
+                # members may read and append user messages, but only the
+                # conversation OWNER (or operator) renames/updates/archives
                 if op in (ConversationOperation.READ, ConversationOperation.LIST,
-                          ConversationOperation.HISTORY, ConversationOperation.APPEND_USER,
-                          ConversationOperation.RENAME):
+                          ConversationOperation.HISTORY,
+                          ConversationOperation.APPEND_USER):
                     return allow(f"member role {mrole.value}")
                 return deny(f"role {mrole.value} may not {op.value}")
         return deny("not the owner and not a project member")
