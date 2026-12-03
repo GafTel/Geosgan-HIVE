@@ -69,7 +69,7 @@ def test_v12_to_v13_migration_additive_preserves_data_and_rolls_back(tmp_path):
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         legacy = store._conn.execute(
             "SELECT note FROM legacy_marker WHERE id='keep-me'").fetchone()
-    assert v == "14" and SCHEMA_VERSION == 14
+    assert v == "15" and SCHEMA_VERSION == 15
     assert {"sources", "source_audit"} <= tables
     assert legacy is not None and legacy[0] == "historical v12 data"
     store.close()
@@ -105,7 +105,7 @@ def test_v12_to_v13_migration_additive_preserves_data_and_rolls_back(tmp_path):
     with store._lock:
         v = store._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert v == "14"
+    assert v == "15"
     store.close()
 
 

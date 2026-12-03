@@ -55,7 +55,7 @@ def ctx(kind: str, name: str, **kw) -> MemoryActorContext:
 ALICE = lambda: ctx("user", "alice")  # noqa: E731
 BOB = lambda: ctx("user", "bob")  # noqa: E731
 OP = lambda: ctx("operator", "root")  # noqa: E731
-AGENT = lambda: ctx("agent", "a1", run_id="run_1")  # noqa: E731
+AGENT = lambda: ctx("agent", "a1", run_id="run_1", initiator="user:alice")  # noqa: E731
 
 
 def make_pair(tmp_path, name="h.db", enabled=True, clock=None, limits=None,
@@ -138,7 +138,11 @@ def test_backup_no_clobber_is_atomic_under_concurrency(tmp_path):
     CheckpointStore(p)
     bdir = tmp_path / "b"
     import geosgan_hive.memory.backup as bmod
-    bmod.time.strftime = lambda fmt, tt: "20260101T000000"  # identical names
+    # identical names: fixed stamp AND fixed random suffix for all 4 threads
+    real_strftime = bmod.time.strftime
+    real_hex = bmod.secrets.token_hex
+    bmod.time.strftime = lambda fmt, tt: "20260101T000000"
+    bmod.secrets.token_hex = lambda n: "bbbb"
     results: list[str] = []
 
     def worker():
@@ -153,6 +157,8 @@ def test_backup_no_clobber_is_atomic_under_concurrency(tmp_path):
         t.start()
     for t in threads:
         t.join()
+    bmod.time.strftime = real_strftime
+    bmod.secrets.token_hex = real_hex
     assert results.count("created") == 1, results  # exactly one winner
     assert results.count("rejected") == 3
     assert len(list(bdir.glob("geosgan-hive-backup-*.db"))) == 1
@@ -165,16 +171,24 @@ def test_backup_rejects_symlink_destination(tmp_path):
     CheckpointStore(p)
     backup_database(p, tmp_path / "b", label="real")
     real = next((tmp_path / "b").glob("*.db"))
-    link = tmp_path / "b" / f"geosgan-hive-backup-19990101T000000-{os.getpid()}-evil.db"
-    os.symlink(real, link)
     import geosgan_hive.memory.backup as bmod
+    real_strftime = bmod.time.strftime
+    real_hex = bmod.secrets.token_hex
     bmod.time.strftime = lambda fmt, tt: "19990101T000000"
-    with pytest.raises(BackupError, match="no overwrite"):
-        backup_database(p, tmp_path / "b", label="evil")
-    # the symlink target must be untouched
-    assert verify_backup(real)
-    with pytest.raises(BackupError, match="symlink"):
-        restore_database(real, link)
+    bmod.secrets.token_hex = lambda n: "cafe"
+    try:
+        link = tmp_path / "b" / (
+            f"geosgan-hive-backup-19990101T000000-{os.getpid()}-cafe-evil.db")
+        os.symlink(real, link)
+        with pytest.raises(BackupError, match="no overwrite"):
+            backup_database(p, tmp_path / "b", label="evil")
+        # the symlink target must be untouched
+        assert verify_backup(real)
+        with pytest.raises(BackupError, match="symlink"):
+            restore_database(real, link)
+    finally:
+        bmod.time.strftime = real_strftime
+        bmod.secrets.token_hex = real_hex
 
 
 def test_backup_deadline_enforced_and_fail_closed(tmp_path, monkeypatch):
@@ -451,12 +465,15 @@ def test_agent_search_requires_run_scope(tmp_path):
     ms.create(ALICE(), {"memory_type": "semantic", "content": "alice personal sky fact"})
     # M4-A1: agent retrieval is bound to the run's authorized project, never to
     # global cross-user memory
-    agent = ctx("agent", "a1", run_id="run_1", project_id="proj_abcd1234",
-                project_role_fn=lambda pid, pr: "member" if pr == "proj_abcd1234" else None)
+    agent = ctx(
+        "agent", "a1", run_id="run_1", project_id="proj_abcd1234",
+        initiator="user:alice",
+        project_role_fn=lambda pid, pr: "member" if pr == "proj_abcd1234" else None,
+    )
     r = search(ms, agent, {"text": "sky"})
     assert {c.content for c in r.candidates} == {"project sky fact"}
     # agent without a bound project sees only its OWN records (none here)
-    agent_np = ctx("agent", "a1", run_id="run_1")
+    agent_np = ctx("agent", "a1", run_id="run_1", initiator="user:alice")
     assert search(ms, agent_np, {"text": "sky"}).candidates == []
     # no run scope -> denied
     out = ctx("agent", "a1")
@@ -527,9 +544,19 @@ def test_corrupted_record_never_returned(tmp_path):
     cp._conn.execute("UPDATE memories SET content='tampered' WHERE memory_id=?",
                      (rec.memory_id,))
     cp._conn.commit()
+    # M4B-A3: index/content mismatch excludes the row from CANDIDACY entirely
+    # (the FTS join requires f.content = m.content), never just from results
     r = search(ms, ALICE(), {"text": "needle"})
     assert all(c.memory_id != rec.memory_id for c in r.candidates)
-    assert r.diagnostics.corrupt_skipped == 1
+    assert r.diagnostics.candidate_count == 1  # only the clean record is a candidate
+    # digest tampering with intact content: still a candidate, but digest
+    # verification fails closed -> skipped, audited, never returned
+    cp._conn.execute("UPDATE memories SET content='corrupt needle', "
+                     "integrity_sha256=? WHERE memory_id=?", ("0" * 64, rec.memory_id))
+    cp._conn.commit()
+    r2 = search(ms, ALICE(), {"text": "needle"})
+    assert all(c.memory_id != rec.memory_id for c in r2.candidates)
+    assert r2.diagnostics.corrupt_skipped == 1
 
 
 def test_query_injection_and_wildcard_abuse(tmp_path):

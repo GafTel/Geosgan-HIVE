@@ -98,14 +98,15 @@ def test_agent_retrieval_bound_to_project_not_global(tmp_path):
     ms.create(ALICE(), {"memory_type": "semantic", "content": "alice personal fact"})
     ms.create(BOB(), {"memory_type": "semantic", "content": "bob personal fact"})
     agent = ctx("agent", "a1", run_id="run_1", project_id="proj_abcd1234",
-                project_role_fn=MEMBER)
+                initiator="user:alice", project_role_fn=MEMBER)
     r = search(ms, agent, {"text": "fact"})
     assert {c.content for c in r.candidates} == {"project-only fact"}
     # without a bound project the agent sees only its own (none)
-    assert search(ms, ctx("agent", "a1", run_id="run_2"), {"text": "fact"}).candidates == []
+    assert search(ms, ctx("agent", "a1", run_id="run_2", initiator="user:alice"),
+                {"text": "fact"}).candidates == []
     # membership revoked at the txn boundary -> denied on the next search
     revoked = ctx("agent", "a1", run_id="run_3", project_id="proj_abcd1234",
-                  project_role_fn=lambda pid, pr: None)
+                  initiator="user:alice", project_role_fn=lambda pid, pr: None)
     with pytest.raises(MemoryDeniedError):
         search(ms, revoked, {"text": "fact"})
 
@@ -152,7 +153,7 @@ def test_forged_index_row_cannot_influence_candidacy(tmp_path):
     r = search(ms, ALICE(), {"text": "needle"})
     # the forged row mismatches base content -> excluded from candidacy entirely
     assert all(c.memory_id != rec.memory_id for c in r.candidates)
-    assert r.diagnostics.corrupt_skipped == 1
+    assert r.diagnostics.authorized_match_count == 0
     r2 = search(ms, ALICE(), {"text": "hay"})
     assert [c.memory_id for c in r2.candidates].count(other.memory_id) == 1  # deduped
 

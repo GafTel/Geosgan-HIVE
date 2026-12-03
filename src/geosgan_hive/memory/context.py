@@ -24,7 +24,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from .contracts import PROJECT_ID_PATTERN, MemoryContractError, Principal
+from .contracts import (
+    PRINCIPAL_ID_PATTERN,
+    PROJECT_ID_PATTERN,
+    MemoryContractError,
+    Principal,
+)
 from .policy import ProjectRoleFn, Role, role_for_principal
 
 #: True only inside for_principal() — the sole trusted constructor
@@ -40,6 +45,9 @@ class MemoryActorContext(BaseModel):
     run_id: str | None = None
     #: trusted authorized project of the run (None = no project scope)
     project_id: str | None = None
+    #: M4B-A2: for agent/supervisor contexts, the INITIATING user principal —
+    #: an agent identity alone must never determine access to user memories
+    initiator: str | None = None
     project_role_fn: ProjectRoleFn | None = None
 
     def __init__(self, **data: Any) -> None:
@@ -57,7 +65,11 @@ class MemoryActorContext(BaseModel):
 
     @property
     def in_run_scope(self) -> bool:
-        return self.run_id is not None
+        if self.run_id is None:
+            return False
+        if self.principal.kind in ("agent", "supervisor"):
+            return self.initiator is not None
+        return True
 
     @classmethod
     def for_principal(
@@ -66,6 +78,7 @@ class MemoryActorContext(BaseModel):
         *,
         run_id: str | None = None,
         project_id: str | None = None,
+        initiator: str | None = None,
         project_role_fn: ProjectRoleFn | None = None,
     ) -> MemoryActorContext:
         """The ONLY constructor. Callers in trusted runtime code only.
@@ -77,10 +90,18 @@ class MemoryActorContext(BaseModel):
             raise MemoryContractError("run_id must be a non-empty string or None")
         if project_id is not None and not PROJECT_ID_PATTERN.match(project_id):
             raise MemoryContractError("project_id must match proj_<hex> or 'global'")
+        if principal.kind in ("agent", "supervisor"):
+            # M4B-A2: run scope for an agent requires the initiating user
+            # principal — the agent identity alone is not authorization
+            if run_id is not None and initiator is None:
+                raise MemoryContractError(
+                    "agent/supervisor run scope requires the initiating user principal")
+            if initiator is not None and not PRINCIPAL_ID_PATTERN.match(initiator):
+                raise MemoryContractError("invalid initiator principal id")
         token = _CTX_OK.set(True)
         try:
             return cls(principal=principal, run_id=run_id, project_id=project_id,
-                       project_role_fn=project_role_fn)
+                       initiator=initiator, project_role_fn=project_role_fn)
         finally:
             _CTX_OK.reset(token)
 

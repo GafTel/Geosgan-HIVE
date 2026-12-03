@@ -468,13 +468,15 @@ def search(store: MemoryStore, ctx: MemoryActorContext, query: MemoryQuery | dic
                 rows = conn.execute(
                     f"SELECT m.*, f.content AS fts_content FROM memories_fts f "
                     f"JOIN memories m ON m.memory_id = f.memory_id "
-                    f"WHERE f.memories_fts MATCH :match AND {where} LIMIT :lim",
+                    f"WHERE f.memories_fts MATCH :match AND f.content = m.content "
+                    f"AND {where} LIMIT :lim",
                     {"match": match, **params},
                 ).fetchall()
                 total = conn.execute(
                     "SELECT COUNT(*) FROM memories_fts f JOIN memories m "
                     "ON m.memory_id = f.memory_id "
-                    f"WHERE f.memories_fts MATCH :match AND {where}",
+                    "WHERE f.memories_fts MATCH :match AND f.content = m.content "
+                    f"AND {where}",
                     {"match": match, **params},
                 ).fetchone()[0]
             else:

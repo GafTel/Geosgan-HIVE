@@ -28,6 +28,7 @@ Rules (M0 correction A3):
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import sqlite3
 import time
@@ -106,7 +107,10 @@ def backup_database(
         )
 
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    name = f"{BACKUP_PREFIX}{stamp}-{os.getpid()}-{label or 'db'}{BACKUP_SUFFIX}"
+    # random suffix: retries after an interrupted migration must not collide on
+    # the same second+pid+label (no-clobber still holds — names are unique)
+    name = (f"{BACKUP_PREFIX}{stamp}-{os.getpid()}-{secrets.token_hex(4)}"
+            f"-{label or 'db'}{BACKUP_SUFFIX}")
     dest = out_dir / name
     if dest.exists() or dest.is_symlink():
         raise BackupError(f"backup target already exists (no overwrite): {dest}")

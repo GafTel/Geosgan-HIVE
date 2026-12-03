@@ -21,7 +21,9 @@ from .errors import CheckpointError, QuotaExhaustedError
 #: v0.10.0 M2: schema v14 = v13 + additive memory tables (memories,
 #: memory_revisions, memory_audit, optional FTS5 index). v0.9.0 (SCHEMA_VERSION=13)
 #: refuses to open a v14 database (verified: the `v > SCHEMA_VERSION` check).
-SCHEMA_VERSION = 14
+#: v0.10.0 M4B: schema v15 = v14 + projects/conversations/messages + durable
+#: runs.owner. Older runtimes refuse v15 via the same `v > SCHEMA_VERSION` check.
+SCHEMA_VERSION = 15
 
 #: v0.10.0 M2 (additive v13 -> v14): durable memory tables. Purely additive
 #: (IF NOT EXISTS); all v13 data preserved. The FTS5 virtual table lives in
@@ -96,6 +98,103 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     -- consistent with the LIKE fallback (no folding)
     content, memory_id UNINDEXED, tokenize='unicode61 remove_diacritics 0'
 );
+"""
+
+#: v0.10.0 M4B (additive v14 -> v15): projects, memberships, conversations,
+#: messages and audits. Corrections vs the M4 proposal (docs ...-m4.md §B):
+#: - conversations.project_id uses ON DELETE RESTRICT (never SET NULL — project
+#:   deletion must not silently widen conversation scope); destructive project
+#:   deletion is NOT implemented in M4B (deferred to M7).
+#: - integrity digests persisted for projects, conversations AND messages.
+#: - bounded settings/refs via CHECK on byte length; positive seq/revision.
+#: - UNIQUE(conversation_id, seq) and UNIQUE(conversation_id, idempotency_key)
+#:   make concurrent-append ordering and duplicate submissions impossible.
+#: - runs.owner is the DURABLE run owner (lease_owner is a temporary execution
+#:   lease and must never be treated as data ownership).
+#: - run/source/artifact references on messages are provenance pointers: no FK
+#:   (validated in the repository against trusted ownership/scope); never
+#:   cascade into memories/sources/artifacts/runs.
+_V15_SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    project_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    title TEXT NOT NULL CHECK (length(CAST(title AS BLOB)) <= 200),
+    description TEXT NOT NULL DEFAULT '' CHECK (length(CAST(description AS BLOB)) <= 4000),
+    settings_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(settings_json AS BLOB)) <= 4096),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    integrity_sha256 TEXT NOT NULL CHECK (length(integrity_sha256) = 64)
+);
+CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects (owner);
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    principal_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner','member','viewer')),
+    granted_by TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, principal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_members_principal ON project_members (principal_id);
+CREATE TABLE IF NOT EXISTS conversations (
+    conversation_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(project_id) ON DELETE RESTRICT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    title TEXT NOT NULL CHECK (length(CAST(title AS BLOB)) <= 200),
+    settings_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(settings_json AS BLOB)) <= 4096),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    integrity_sha256 TEXT NOT NULL CHECK (length(integrity_sha256) = 64)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_owner ON conversations (owner);
+CREATE INDEX IF NOT EXISTS idx_conv_project ON conversations (project_id);
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    message_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    role TEXT NOT NULL CHECK (role IN ('user','assistant','system','tool')),
+    author TEXT NOT NULL,
+    content TEXT NOT NULL CHECK (length(CAST(content AS BLOB)) <= 16000),
+    run_id TEXT,
+    source_refs_json TEXT NOT NULL DEFAULT '[]'
+        CHECK (length(CAST(source_refs_json AS BLOB)) <= 2048),
+    artifact_refs_json TEXT NOT NULL DEFAULT '[]'
+        CHECK (length(CAST(artifact_refs_json AS BLOB)) <= 2048),
+    status TEXT NOT NULL DEFAULT 'complete' CHECK (status IN ('complete','incomplete','failed')),
+    idempotency_key TEXT,
+    created_at TEXT NOT NULL,
+    integrity_sha256 TEXT NOT NULL CHECK (length(integrity_sha256) = 64),
+    UNIQUE (conversation_id, seq),
+    UNIQUE (conversation_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_msgs_conv ON conversation_messages (conversation_id, seq);
+CREATE TABLE IF NOT EXISTS project_audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT,
+    op TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('allowed','denied','validation_failed')),
+    reason_code TEXT NOT NULL DEFAULT 'unspecified',
+    detail TEXT NOT NULL DEFAULT '' CHECK (length(CAST(detail AS BLOB)) <= 512),
+    integrity_sha256 TEXT,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversation_audit (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT,
+    op TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('allowed','denied','validation_failed')),
+    reason_code TEXT NOT NULL DEFAULT 'unspecified',
+    detail TEXT NOT NULL DEFAULT '' CHECK (length(CAST(detail AS BLOB)) <= 512),
+    integrity_sha256 TEXT,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conv_audit_at ON conversation_audit (at);
+CREATE INDEX IF NOT EXISTS idx_proj_audit_at ON project_audit (at);
 """
 
 _FTS5_CACHE: bool | None = None
@@ -846,6 +945,8 @@ class CheckpointStore:
             _exec_schema(self._conn, _CLOUD_EVIDENCE_SCHEMA)  # idempotent (IF NOT EXISTS)
             _exec_schema(self._conn, _SOURCES_SCHEMA)         # idempotent (IF NOT EXISTS)
             _exec_schema(self._conn, _MEMORY_SCHEMA)          # idempotent (v14)
+            self._ensure_runs_owner_column()
+            _exec_schema(self._conn, _V15_SCHEMA)             # idempotent (v15)
             if _fts5_available():
                 # FTS5 is optional: only create the index when the runtime
                 # SQLite supports it (M2-F); never assume availability
@@ -873,17 +974,27 @@ class CheckpointStore:
                         f"expected {SCHEMA_VERSION}; refusing to open an "
                         "incompatible store"
                     )
-                if v < SCHEMA_VERSION and self._pre_migration_backup_dir:
-                    # safe pre-migration snapshot; if the requested backup FAILS
-                    # the migration does NOT proceed (fail closed before any
-                    # durable change). Pruning requires the explicit
-                    # pre_migration_max_backups policy (default None = keep all).
-                    self._conn.execute("ROLLBACK")
-                    from .memory.backup import backup_database
+                if v < SCHEMA_VERSION and self.path != ":memory:":
+                    # M4B-C: an EXISTING database containing user data may only be
+                    # migrated after a VERIFIED consistent pre-migration backup
+                    # (SQLite Backup API). The backup runs while this connection
+                    # HOLDS the BEGIN IMMEDIATE write lock, so concurrent writers
+                    # cannot change the state being backed up or migrated. If
+                    # backup creation or verification fails, the migration does
+                    # NOT proceed. Fresh (empty) databases need no backup.
+                    # No automatic backup deletion without explicit operator
+                    # policy (max_backups default None = keep all).
+                    has_data = self._has_user_data()
+                    if has_data:
+                        from .memory.backup import backup_database
 
-                    backup_database(self.path, self._pre_migration_backup_dir,
-                                    max_backups=self._pre_migration_max_backups)
-                    self._conn.execute("BEGIN IMMEDIATE")
+                        bdir = self._pre_migration_backup_dir or (
+                            self.path + ".backups")
+                        backup_database(self.path, bdir,
+                                        max_backups=self._pre_migration_max_backups,
+                                        label=f"pre-v{SCHEMA_VERSION}")
+                        # backup_database integrity-checks the snapshot; a
+                        # failure raised and rolled back this transaction
                 while v < SCHEMA_VERSION:  # versioned forward migrations only
                     if v == 3:
                         self._migrate_3_to_4()
@@ -907,6 +1018,8 @@ class CheckpointStore:
                         self._migrate_12_to_13()
                     elif v == 13:
                         self._migrate_13_to_14()
+                    elif v == 14:
+                        self._migrate_14_to_15()
                     else:
                         raise CheckpointError(
                             f"checkpoint database {self.path!r} has schema_version {v}, "
@@ -1097,6 +1210,42 @@ class CheckpointStore:
             "UPDATE meta SET value=? WHERE key='schema_version'", (str(14),)
         )
 
+    def _ensure_runs_owner_column(self) -> None:
+        """Idempotent durable run ownership: `runs.owner` (lease_owner is only a
+        temporary execution lease)."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(runs)").fetchall()}
+        if "owner" not in cols:
+            self._conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            self._conn.execute(
+                "UPDATE runs SET owner=lease_owner WHERE owner='' AND lease_owner IS NOT NULL"
+            )
+
+    def _has_user_data(self) -> bool:
+        """True if any user-data table has rows (fresh empty DBs need no backup)."""
+        for table in ("runs", "memories", "sources", "approvals", "projects",
+                      "conversations", "tool_executions"):
+            try:
+                if self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
+                    return True
+            except sqlite3.OperationalError:
+                continue  # table does not exist yet in this old schema
+        return False
+
+    def _migrate_14_to_15(self) -> None:
+        """v14 -> v15 (v0.10.0 M4B): adds projects/project_members/conversations/
+        conversation_messages/project_audit/conversation_audit and the durable
+        runs.owner column. Purely additive (IF NOT EXISTS + guarded ALTER);
+        ALL v14 data preserved. Idempotent; runs inside the caller's open
+        BEGIN IMMEDIATE transaction, so an interrupted migration rolls back
+        completely and is retried on the next open. Existing non-empty
+        databases require a verified pre-migration Backup-API snapshot (see
+        __init__). v14 runtimes refuse to open the migrated file."""
+        self._ensure_runs_owner_column()
+        _exec_schema(self._conn, _V15_SCHEMA)
+        self._conn.execute(
+            "UPDATE meta SET value=? WHERE key='schema_version'", (str(15),)
+        )
+
     def _harden_permissions(self) -> None:
         """Best-effort: owner-only permissions on the database files (POSIX).
         Plaintext storage is documented; this limits local read access."""
@@ -1281,9 +1430,10 @@ class CheckpointStore:
                 "INSERT INTO runs (run_id, state, persist_mode, task, agent, model, "
                 "config_json, counters_json, steps_json, route_json, transcript_json, "
                 "step_count, attempts, next_attempt_at, deadline_at, error, result, "
-                "lease_owner, lease_expires_at, created_at, updated_at, root_task_id) "
+                "lease_owner, lease_expires_at, created_at, updated_at, root_task_id, "
+                "owner) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, '{}', '[]', '[]', NULL, 0, 0, NULL, NULL, "
-                "NULL, NULL, ?, ?, ?, ?, ?)",
+                "NULL, NULL, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     ExecutionState.RUNNING.value,
@@ -1297,6 +1447,7 @@ class CheckpointStore:
                     now,
                     now,
                     root_task_id,
+                    owner,  # durable owner (v15) — lease_owner may be cleared later
                 ),
             )
         cp = self.get(run_id)

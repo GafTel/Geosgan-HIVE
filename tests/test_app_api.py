@@ -112,7 +112,7 @@ async def test_health_open_ready_authed(rt):
         assert r.status_code == 401  # protected
     async with make_client(rt) as c:
         r = await c.get("/v1/ready")
-        assert r.status_code == 200 and r.json()["schema_version"] == 14
+        assert r.status_code == 200 and r.json()["schema_version"] == 15
 
 
 @pytest.mark.anyio

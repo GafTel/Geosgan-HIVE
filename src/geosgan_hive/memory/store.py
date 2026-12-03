@@ -586,10 +586,11 @@ class MemoryStore:
         run_id = row["run_id"]
         if not run_id:
             return False
-        # run ownership is lease_owner (set at create_run; cleared on terminal
-        # states — completed runs lose it, so team-visible is the share path)
+        # M4B-A1: run ownership is the DURABLE runs.owner column (v15), never
+        # the temporary execution lease (lease_owner is cleared on terminal
+        # states and changes on takeover — it must not imply data ownership)
         owned = conn.execute(
-            "SELECT 1 FROM runs WHERE run_id=? AND lease_owner=?",
+            "SELECT 1 FROM runs WHERE run_id=? AND owner=?",
             (run_id, ctx.principal.id),
         ).fetchone()
         return owned is not None

@@ -59,7 +59,7 @@ def ctx(kind: str, name: str, **kw) -> MemoryActorContext:
 ALICE = lambda: ctx("user", "alice")  # noqa: E731
 BOB = lambda: ctx("user", "bob")  # noqa: E731
 OP = lambda: ctx("operator", "root")  # noqa: E731
-AGENT = lambda: ctx("agent", "a1", run_id="run_1")  # noqa: E731
+AGENT = lambda: ctx("agent", "a1", run_id="run_1", initiator="user:alice")  # noqa: E731
 
 
 def make_pair(tmp_path, name="h.db", enabled=True, clock=None, limits=None,
@@ -171,7 +171,8 @@ def test_actor_context_not_deserializable():
         MemoryActorContext.model_validate({"principal": {"kind": "user", "name": "a"}})
     with pytest.raises(MemoryContractError):
         MemoryActorContext.model_construct(principal=Principal(kind="user", name="a"))
-    c = MemoryActorContext.for_principal(Principal(kind="agent", name="a1"), run_id="r")
+    c = MemoryActorContext.for_principal(
+        Principal(kind="agent", name="a1"), run_id="r", initiator="user:alice")
     assert c.role.value == "agent" and c.in_run_scope  # role derived, not supplied
 
 
@@ -226,7 +227,7 @@ def test_expiration_uses_trusted_clock_only(tmp_path):
 def test_fresh_db_is_v14_with_memory_tables(tmp_path):
     p = str(tmp_path / "fresh.db")
     CheckpointStore(p)
-    assert meta_version(p) == str(SCHEMA_VERSION) == "14"
+    assert meta_version(p) == str(SCHEMA_VERSION) == "15"
     tabs = tables(p)
     assert {"memories", "memory_revisions", "memory_audit"} <= tabs
 
@@ -237,7 +238,7 @@ def test_v13_fixture_migrates_and_preserves_everything(tmp_path):
     assert "memories" not in tables(p)
     size_before = os.path.getsize(p)
     CheckpointStore(p)  # migrates 13 -> 14 atomically
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
     assert {"memories", "memory_revisions", "memory_audit"} <= tables(p)
     conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
     try:
@@ -261,7 +262,7 @@ def test_migration_is_idempotent(tmp_path):
     v1 = meta_version(p)
     CheckpointStore(p)  # reopen: no-op
     CheckpointStore(p)
-    assert meta_version(p) == v1 == "14"
+    assert meta_version(p) == v1 == "15"
 
 
 def test_interrupted_migration_rolls_back_and_retries(tmp_path, monkeypatch):
@@ -284,7 +285,7 @@ def test_interrupted_migration_rolls_back_and_retries(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     cp = CheckpointStore(p)  # retry succeeds
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
     assert cp._conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
 
 
@@ -307,25 +308,25 @@ def test_concurrent_initialization_two_connections(tmp_path):
     for t in threads:
         t.join(timeout=30)
     assert results == ["ok", "ok"], results
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
 
 
-def test_future_schema_rejected_and_v090_cannot_open_v14(tmp_path, monkeypatch):
+def test_future_schema_rejected_and_v090_cannot_open_v15(tmp_path, monkeypatch):
     p = str(tmp_path / "f.db")
     CheckpointStore(p)
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
     conn = sqlite3.connect(p)
     conn.execute("UPDATE meta SET value='999' WHERE key='schema_version'")
     conn.commit()
     conn.close()
     with pytest.raises(Exception, match="refusing"):
         CheckpointStore(p)
-    # simulate a v0.9.0 runtime (SCHEMA_VERSION=13): it accepts v13, refuses v14
+    # simulate a v0.9.0 runtime (SCHEMA_VERSION=13): it accepts v13, refuses v15
     monkeypatch.setattr(checkpoints, "SCHEMA_VERSION", 13)
     v13 = make_v13_fixture(tmp_path, "v13.db")
     CheckpointStore(v13)  # v0.9.0 semantics: opens v13 fine
     with pytest.raises(Exception, match="refusing"):
-        CheckpointStore(p)  # ...but refuses the v14 database
+        CheckpointStore(p)  # ...but refuses the v15 database
 
 
 def test_historical_migration_chain_still_works(tmp_path):
@@ -337,7 +338,7 @@ def test_historical_migration_chain_still_works(tmp_path):
     conn.commit()
     conn.close()
     CheckpointStore(p)
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
     assert "memories" in tables(p)
 
 
@@ -367,15 +368,19 @@ def test_backup_no_silent_overwrite_and_bounded_pruning(tmp_path):
     CheckpointStore(p)
     bdir = tmp_path / "b"
     import geosgan_hive.memory.backup as bmod
-    # deterministic: fixed stamp for BOTH calls -> identical generated name
+    # deterministic: fixed stamp AND fixed random suffix for BOTH calls ->
+    # identical generated name
     real_strftime = bmod.time.strftime
+    real_hex = bmod.secrets.token_hex
     bmod.time.strftime = lambda fmt, tt: "20260101T000000"
+    bmod.secrets.token_hex = lambda n: "aaaa"
     try:
         r1 = backup_database(p, bdir, label="same")
         with pytest.raises(BackupError, match="no overwrite"):
-            backup_database(p, bdir, label="same")  # same stamp+pid+label -> same name
+            backup_database(p, bdir, label="same")  # same stamp+pid+hex+label -> same name
     finally:
         bmod.time.strftime = real_strftime
+        bmod.secrets.token_hex = real_hex
     # bounded pruning: 3 backups with max_backups=2 prunes the oldest AND reports it
     r2 = backup_database(p, bdir, label="b2")
     time.sleep(0.01)
@@ -434,7 +439,7 @@ def test_restore_v13_backup_in_compatible_runtime(tmp_path, monkeypatch):
         restore_database(res.path, dest)
     # and THIS runtime migrates the restored file forward with data intact
     cp = CheckpointStore(str(dest))
-    assert meta_version(str(dest)) == "14"
+    assert meta_version(str(dest)) == "15"
     assert cp._conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 1
 
 
@@ -445,7 +450,7 @@ def test_pre_migration_backup_dir_option(tmp_path):
     backups = list(bdir.glob("geosgan-hive-backup-*.db"))
     assert len(backups) == 1
     assert meta_version(str(backups[0])) == "13"  # snapshot taken BEFORE migration
-    assert meta_version(p) == "14"
+    assert meta_version(p) == "15"
 
 
 # ============================ D/E. durable repository =============================

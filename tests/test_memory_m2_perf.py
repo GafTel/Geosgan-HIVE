@@ -69,7 +69,7 @@ def test_migration_size_overhead(tmp_path):
     cp._conn.commit()
     cp._conn.close()
     before = os.path.getsize(p)
-    CheckpointStore(p)  # migrate 13 -> 14
+    CheckpointStore(p)  # migrate 13 -> 15
     after = os.path.getsize(p)
     print(f"\n[M2-I] migration db size: {before} -> {after} bytes "
           f"(delta {after - before})")
