@@ -119,6 +119,7 @@ def backup_database(
         raise BackupError(f"backup target already exists (no overwrite): {dest}") from e
     except OSError as e:
         raise BackupError(f"cannot reserve backup target {dest}: {e}") from e
+    reserved_ino = os.fstat(fd).st_ino
     os.close(fd)
 
     deadline = (time.monotonic() + timeout_seconds) if timeout_seconds is not None else None
@@ -146,6 +147,11 @@ def backup_database(
             raise BackupError("backup failed integrity_check")
         dest_conn.close()
         dest_conn = None
+        # M4-A4: close the reservation gap — if the path was substituted between
+        # O_EXCL and SQLite open (rename/replace race), fail closed
+        if os.stat(dest).st_ino != reserved_ino:
+            _remove_quietly(dest)
+            raise BackupError(f"backup target was substituted after reservation: {dest}")
         _harden(dest, 0o600)
     except BackupError:
         if dest_conn is not None:

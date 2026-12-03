@@ -114,9 +114,9 @@ class RetrievalScope(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     principal_id: str
-    project_id: str | None = None  # None = own-global scope (any_owner for run roles)
+    project_id: str | None = None  # None = own-global scope; set = project scope
     run_id: str | None = None
-    any_owner: bool = False  # agent/supervisor in run scope: all global records
+    any_owner: bool = False  # any owner WITHIN the authorized project only
 
     def __init__(self, **data: Any) -> None:
         if not _SCOPE_OK.get():
@@ -131,11 +131,18 @@ class RetrievalScope(BaseModel):
                      project_id: str | None = None) -> RetrievalScope:
         if not isinstance(ctx, MemoryActorContext):
             raise MemoryDeniedError("untrusted_context", "ctx must be a MemoryActorContext")
-        any_owner = (project_id is None and ctx.in_run_scope
-                     and ctx.role.value in ("agent", "supervisor"))
+        # M4-A1: run-scope roles are bound to the run's authorized project
+        # (ctx.project_id) — global cross-user memory is never implied.
+        # any_owner (any owner WITHIN the authorized project) applies to the
+        # operator always, and to run roles only when a project is bound.
+        pid = project_id if project_id is not None else ctx.project_id
+        if pid == "global":
+            pid = None
+        any_owner = (ctx.role.value == "operator"
+                     or (pid is not None and ctx.in_run_scope))
         token = _SCOPE_OK.set(True)
         try:
-            return cls(principal_id=ctx.principal.id, project_id=project_id,
+            return cls(principal_id=ctx.principal.id, project_id=pid,
                        run_id=ctx.run_id, any_owner=any_owner)
         finally:
             _SCOPE_OK.reset(token)
@@ -214,9 +221,14 @@ class MemoryContextBlock(BaseModel):
 
 
 def conservative_tokens(text: str) -> int:
-    """Conservative offline upper bound: 1 token per character (same bounded
-    heuristic as the local-ollama adapter). No tokenizer downloads."""
-    return max(1, len(text)) if text else 0
+    """Conservative offline upper bound: UTF-8 BYTES (>= tokens for any UTF-8
+    tokenizer, since every token is at least one byte). NOT a universal strict
+    bound for every conceivable tokenizer, but conservative for byte-oriented
+    budgets; no tokenizer downloads. Headers, metadata, delimiters and
+    truncation markers are counted by the caller as part of the same budget."""
+    if not text:
+        return 0
+    return max(1, len(text.encode("utf-8")))
 
 
 def render_context_block(result: MemorySearchResult, limits: RetrievalLimits,
@@ -248,7 +260,7 @@ def render_context_block(result: MemorySearchResult, limits: RetrievalLimits,
             truncated = True
         # EVERY content line is prefixed, so an injected marker line can never
         # forge the block footer (delimiter-injection safe framing)
-        body_lines = "\n".join(_LINE_PREFIX + ln for ln in body.split("\n"))
+        body_lines = "\n".join(_LINE_PREFIX + ln for ln in body.splitlines())
         line = line_meta + body_lines  # join adds the newline
         if used + len(line) + 1 > cap - len(BLOCK_FOOTER) - 1:
             truncated = True
@@ -454,7 +466,8 @@ def search(store: MemoryStore, ctx: MemoryActorContext, query: MemoryQuery | dic
             if fts_used:
                 match = _fts_match_expr(terms)
                 rows = conn.execute(
-                    f"SELECT m.* FROM memories_fts f JOIN memories m ON m.memory_id = f.memory_id "
+                    f"SELECT m.*, f.content AS fts_content FROM memories_fts f "
+                    f"JOIN memories m ON m.memory_id = f.memory_id "
                     f"WHERE f.memories_fts MATCH :match AND {where} LIMIT :lim",
                     {"match": match, **params},
                 ).fetchall()
@@ -488,7 +501,19 @@ def search(store: MemoryStore, ctx: MemoryActorContext, query: MemoryQuery | dic
         # audited, never returned)
         recs: list[tuple[TrustedMemoryRecord, float]] = []
         corrupt = 0
+        seen_ids: set[str] = set()
         for row in rows:
+            # M4-A2: a forged/modified index row must not influence candidacy:
+            # indexed content must equal base-table content; duplicates collapse
+            if "fts_content" in row.keys() and row["fts_content"] != row["content"]:
+                corrupt += 1
+                store._audit(conn, ctx, MemoryPermission.SEARCH,
+                             MemoryAuditOutcome.DENIED, "corruption_fail_closed",
+                             memory_id=row["memory_id"])
+                continue
+            if row["memory_id"] in seen_ids:
+                continue
+            seen_ids.add(row["memory_id"])
             fields = store._row_to_fields(row)
             try:
                 recs.append((trusted_record_from_fields(fields), 0.0))

@@ -24,7 +24,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from .contracts import MemoryContractError, Principal
+from .contracts import PROJECT_ID_PATTERN, MemoryContractError, Principal
 from .policy import ProjectRoleFn, Role, role_for_principal
 
 #: True only inside for_principal() — the sole trusted constructor
@@ -38,6 +38,8 @@ class MemoryActorContext(BaseModel):
 
     principal: Principal
     run_id: str | None = None
+    #: trusted authorized project of the run (None = no project scope)
+    project_id: str | None = None
     project_role_fn: ProjectRoleFn | None = None
 
     def __init__(self, **data: Any) -> None:
@@ -63,17 +65,21 @@ class MemoryActorContext(BaseModel):
         principal: Principal,
         *,
         run_id: str | None = None,
+        project_id: str | None = None,
         project_role_fn: ProjectRoleFn | None = None,
     ) -> MemoryActorContext:
-        """The ONLY constructor. Callers in trusted runtime code only."""
+        """The ONLY constructor. Callers in trusted runtime code only.
+        `project_id` is the trusted authorized project of the run — agent and
+        supervisor retrieval is bound to it (never to global cross-user memory)."""
         if not isinstance(principal, Principal):
             raise MemoryContractError("principal must be a validated Principal")
         if run_id is not None and (not isinstance(run_id, str) or not run_id):
             raise MemoryContractError("run_id must be a non-empty string or None")
-        # trusted construction path: temporarily allow __init__
+        if project_id is not None and not PROJECT_ID_PATTERN.match(project_id):
+            raise MemoryContractError("project_id must match proj_<hex> or 'global'")
         token = _CTX_OK.set(True)
         try:
-            return cls(principal=principal, run_id=run_id,
+            return cls(principal=principal, run_id=run_id, project_id=project_id,
                        project_role_fn=project_role_fn)
         finally:
             _CTX_OK.reset(token)

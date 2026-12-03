@@ -336,21 +336,38 @@ def test_stats_include_wal_and_shm(tmp_path):
 
 def test_source_ref_must_resolve_in_registry(tmp_path):
     cp, ms, _ = make_pair(tmp_path)
-    with pytest.raises(MemoryValidationError, match="source registry"):
+    with pytest.raises(MemoryValidationError, match="source_ref"):
         ms.create(ALICE(), {"memory_type": "semantic", "source_ref": "src_abcd1234"})
-    # register a real source, then the ref is accepted (reference only)
+    # team-visible source: reference accepted (pointer only, never resolved)
     cp._conn.execute(
         "INSERT INTO sources (source_id, agent_id, origin_kind, source_type, locator,"
-        " retrieved_at, created_at) VALUES ('src_abcd1234','a','trusted_runtime',"
-        "'web_page','https://x','2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')")
+        " retrieved_at, created_at, visibility) VALUES ('src_abcd1234','a',"
+        "'trusted_runtime','web_page','https://x','2026-01-01T00:00:00+00:00',"
+        "'2026-01-01T00:00:00+00:00','team')")
     cp._conn.commit()
     rec = ms.create(ALICE(), {"memory_type": "semantic", "source_ref": "src_abcd1234"})
     got = ms.get(ALICE(), rec.memory_id)
     assert got.source_ref == "src_abcd1234" and got.content is None
-    # retrieval returns the reference id only — never the source content/locator
-    r = search(ms, ALICE(), {"text": "src"})
-    for c in r.candidates:
-        assert "https://" not in c.content
+    # run-scoped source owned by ANOTHER principal: a valid id must NOT grant access
+    cp.create_run(run_id="run_bob", owner="user:bob", task="t", agent="a", model="fake")
+    cp._conn.execute(
+        "INSERT INTO sources (source_id, run_id, agent_id, origin_kind, source_type,"
+        " locator, retrieved_at, created_at, visibility) VALUES ('src_bbbb2222','run_bob',"
+        "'a','trusted_runtime','web_page','https://bob','2026-01-01T00:00:00+00:00',"
+        "'2026-01-01T00:00:00+00:00','run')")
+    cp._conn.commit()
+    with pytest.raises(MemoryValidationError, match="source_ref"):
+        ms.create(ALICE(), {"memory_type": "semantic", "source_ref": "src_bbbb2222"})
+    # same principal owning the run: allowed
+    cp.create_run(run_id="run_alice", owner="user:alice", task="t", agent="a", model="fake")
+    cp._conn.execute(
+        "INSERT INTO sources (source_id, run_id, agent_id, origin_kind, source_type,"
+        " locator, retrieved_at, created_at, visibility) VALUES ('src_cccc3333','run_alice',"
+        "'a','trusted_runtime','web_page','https://alice','2026-01-01T00:00:00+00:00',"
+        "'2026-01-01T00:00:00+00:00','run')")
+    cp._conn.commit()
+    rec2 = ms.create(ALICE(), {"memory_type": "semantic", "source_ref": "src_cccc3333"})
+    assert ms.get(ALICE(), rec2.memory_id).source_ref == "src_cccc3333"
 
 
 def test_disabled_memory_writes_nothing_and_indexes_nothing(tmp_path):
@@ -427,11 +444,24 @@ def test_cross_owner_and_cross_project_retrieval_denied(tmp_path):
 
 def test_agent_search_requires_run_scope(tmp_path):
     cp, ms, _ = make_pair(tmp_path)
-    ms.create(ALICE(), {"memory_type": "semantic", "content": "shared sky fact"})
-    assert search(ms, AGENT(), {"text": "sky"}).diagnostics.authorized_match_count == 1
-    out = ctx("agent", "a1")  # no run_id
+    member = ctx("user", "alice",
+                 project_role_fn=lambda pid, pr: "member" if pr == "proj_abcd1234" else None)
+    ms.create(member, {"memory_type": "semantic", "content": "project sky fact",
+                       "project_id": "proj_abcd1234"})
+    ms.create(ALICE(), {"memory_type": "semantic", "content": "alice personal sky fact"})
+    # M4-A1: agent retrieval is bound to the run's authorized project, never to
+    # global cross-user memory
+    agent = ctx("agent", "a1", run_id="run_1", project_id="proj_abcd1234",
+                project_role_fn=lambda pid, pr: "member" if pr == "proj_abcd1234" else None)
+    r = search(ms, agent, {"text": "sky"})
+    assert {c.content for c in r.candidates} == {"project sky fact"}
+    # agent without a bound project sees only its OWN records (none here)
+    agent_np = ctx("agent", "a1", run_id="run_1")
+    assert search(ms, agent_np, {"text": "sky"}).candidates == []
+    # no run scope -> denied
+    out = ctx("agent", "a1")
     with pytest.raises(MemoryDeniedError):
-        search(ms, out, {"text": "sky"})
+        search(ms, out, {"text": "sky"}, project_id="proj_abcd1234")
 
 
 def test_unauthorized_ranking_influence_impossible(tmp_path):

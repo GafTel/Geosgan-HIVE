@@ -342,13 +342,17 @@ class MemoryStore:
                 return {"base_indexed": base, "fts_indexed": -1, "orphans": -1,
                         "consistent": -1}
             fts = self._conn.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0]
+            tok = self._conn.execute(
+                "SELECT value FROM meta WHERE key='memory_fts_tokenizer'").fetchone()
+            tokenizer_ok = (tok is not None and tok[0] == checkpoints._FTS_TOKENIZER)
             orphans = self._conn.execute(
                 "SELECT COUNT(*) FROM memories_fts f WHERE NOT EXISTS ("
                 "SELECT 1 FROM memories m WHERE m.memory_id=f.memory_id "
                 "AND m.state='active' AND m.retrievable=1 AND m.content IS NOT NULL)"
             ).fetchone()[0]
             return {"base_indexed": base, "fts_indexed": fts, "orphans": orphans,
-                    "consistent": int(base == fts and orphans == 0)}
+                    "tokenizer_ok": int(tokenizer_ok),
+                    "consistent": int(base == fts and orphans == 0 and tokenizer_ok)}
 
     def rebuild_index(self, ctx: MemoryActorContext, *, batch: int = 1000) -> int:
         """Rebuild the FTS index from the base table. OPERATOR-ONLY (explicit
@@ -363,6 +367,17 @@ class MemoryStore:
         with self._txn() as conn:
             self._audit(conn, ctx, MemoryPermission.CONSOLIDATE,
                         MemoryAuditOutcome.ALLOWED, "rebuild_index")
+            tok = conn.execute(
+                "SELECT value FROM meta WHERE key='memory_fts_tokenizer'").fetchone()
+            if tok is None or tok[0] != checkpoints._FTS_TOKENIZER:
+                # M4-A2: an existing index built with a different tokenizer is
+                # recreated with the pinned one, never trusted as-is
+                conn.execute("DROP TABLE IF EXISTS memories_fts")
+                checkpoints._exec_schema(conn, checkpoints._MEMORY_FTS_SCHEMA)
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('memory_fts_tokenizer', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (checkpoints._FTS_TOKENIZER,))
             conn.execute("DELETE FROM memories_fts")
             total = 0
             rows = conn.execute(
@@ -505,15 +520,13 @@ class MemoryStore:
             raise MemoryValidationError("credential-shaped content is refused")
         if inp.source_ref is not None:
             with self._lock:
-                ok = self._conn.execute(
-                    "SELECT 1 FROM sources WHERE source_id=?", (inp.source_ref,)
-                ).fetchone() is not None
+                ok = self._source_accessible(self._conn, inp.source_ref, ctx)
             if not ok:
-                # a source reference must resolve inside the registry; it is a
-                # provenance pointer only and is NEVER resolved across
-                # ownership/project boundaries by retrieval
+                # M4-A1: a valid source id must NOT grant access to another
+                # owner's source: the source must be team-visible AND
+                # unexpired, or belong to a run owned by this principal
                 raise MemoryValidationError(
-                    f"source_ref {inp.source_ref!r} not in the source registry")
+                    "source_ref not accessible to this principal")
         actor = ctx.principal
         if origin is None:
             origin = (MemoryOrigin.USER if actor.kind in ("user", "client")
@@ -549,6 +562,37 @@ class MemoryStore:
                         "created", memory_id=rec.memory_id,
                         integrity_sha256=rec.integrity_sha256)
         return rec
+
+    def _source_accessible(self, conn: sqlite3.Connection, source_id: str,
+                           ctx: MemoryActorContext) -> bool:
+        """A source reference is a provenance pointer only. It is accessible
+        only if the source exists, is not expired (trusted clock), and is
+        either team-visible or owned by a run of this principal. Cross-owner
+        run-scoped sources are refused."""
+        row = conn.execute(
+            "SELECT s.visibility, s.expires_at, s.run_id FROM sources s "
+            "WHERE s.source_id=?", (source_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        if row["expires_at"] is not None:
+            try:
+                if datetime.fromisoformat(row["expires_at"]) <= self._now():  # trusted store clock
+                    return False
+            except ValueError:
+                return False
+        if row["visibility"] == "team":
+            return True
+        run_id = row["run_id"]
+        if not run_id:
+            return False
+        # run ownership is lease_owner (set at create_run; cleared on terminal
+        # states — completed runs lose it, so team-visible is the share path)
+        owned = conn.execute(
+            "SELECT 1 FROM runs WHERE run_id=? AND lease_owner=?",
+            (run_id, ctx.principal.id),
+        ).fetchone()
+        return owned is not None
 
     def _insert_revision(self, conn: sqlite3.Connection, rec: TrustedMemoryRecord) -> None:
         conn.execute(
@@ -863,6 +907,70 @@ class MemoryStore:
                 except MemoryContractError as e:
                     raise MemoryCorruptionError(str(e)) from e
             return out
+
+    def verify_counters(self) -> dict[str, Any]:
+        """Detect quota-counter drift (crash/tampering) by recomputing from the
+        base table. Returns per-scope {stored, actual, drift}."""
+        with self._lock:
+            conn = self._conn
+            out: dict[str, Any] = {
+                "global_count": {
+                    "stored": self._meta_int(conn, self._meta_key("count", "global")),
+                    "actual": conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]},
+            }
+            for r in conn.execute(
+                    "SELECT owner, COUNT(*) c, "
+                    "COALESCE(SUM(length(CAST(content AS BLOB))),0) b "
+                    "FROM memories GROUP BY owner"):
+                o = r["owner"]
+                out[f"count:{o}"] = {"stored": self._meta_int(conn, self._meta_key("count", o)),
+                                     "actual": r["c"]}
+                out[f"bytes:{o}"] = {"stored": self._meta_int(conn, self._meta_key("bytes", o)),
+                                     "actual": r["b"]}
+            for r in conn.execute(
+                    "SELECT project_id, COALESCE(SUM(length(CAST(content AS BLOB))),0) b "
+                    "FROM memories WHERE project_id IS NOT NULL AND project_id != 'global' "
+                    "GROUP BY project_id"):
+                pr = r["project_id"]
+                out[f"bytes:project:{pr}"] = {
+                    "stored": self._meta_int(conn, self._meta_key("bytes", f"project:{pr}")),
+                    "actual": r["b"]}
+            out["drift"] = any(v["stored"] != v["actual"] for v in out.values()
+                               if isinstance(v, dict) and "stored" in v)
+            return out
+
+    def repair_counters(self, ctx: MemoryActorContext) -> bool:
+        """Operator-only: recompute all quota counters from the base table in
+        one atomic txn. Returns True if drift was found and repaired."""
+        self._check_enabled()
+        if not isinstance(ctx, MemoryActorContext) or ctx.role is not Role.OPERATOR:
+            raise MemoryDeniedError("policy_denied", "counter repair is operator-only")
+        with self._txn() as conn:
+            if not self.verify_counters()["drift"]:
+                return False
+            conn.execute("DELETE FROM meta WHERE key LIKE 'mem_%'")
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                (self._meta_key("count", "global"),
+                 str(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])))
+            for r in conn.execute(
+                    "SELECT owner, COUNT(*) c, "
+                    "COALESCE(SUM(length(CAST(content AS BLOB))),0) b "
+                    "FROM memories GROUP BY owner"):
+                conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)",
+                             (self._meta_key("count", r["owner"]), str(r["c"])))
+                conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)",
+                             (self._meta_key("bytes", r["owner"]), str(r["b"])))
+            for r in conn.execute(
+                    "SELECT project_id, COALESCE(SUM(length(CAST(content AS BLOB))),0) b "
+                    "FROM memories WHERE project_id IS NOT NULL AND project_id != 'global' "
+                    "GROUP BY project_id"):
+                conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)",
+                             (self._meta_key("bytes", f"project:{r['project_id']}"),
+                              str(r["b"])))
+            self._audit(conn, ctx, MemoryPermission.CONSOLIDATE,
+                        MemoryAuditOutcome.ALLOWED, "rebuild_index")
+        return True
 
     def stats(self) -> dict[str, Any]:
         """Bounded metadata-only statistics (no content)."""

@@ -87,6 +87,9 @@ CREATE INDEX IF NOT EXISTS idx_mem_audit_memory ON memory_audit (memory_id);
 """
 
 #: created only when _fts5_available() — FTS5 is an optional capability
+#: pinned FTS5 tokenizer (accent-exact; remove_diacritics 0)
+_FTS_TOKENIZER = "unicode61 remove_diacritics 0"
+
 _MEMORY_FTS_SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     -- remove_diacritics 0: accented forms match exactly (niño != nino),
@@ -847,6 +850,13 @@ class CheckpointStore:
                 # FTS5 is optional: only create the index when the runtime
                 # SQLite supports it (M2-F); never assume availability
                 _exec_schema(self._conn, _MEMORY_FTS_SCHEMA)
+            # M4-A2: pin the tokenizer in meta so an index created with a
+            # different tokenizer is detected and rebuilt, not trusted
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('memory_fts_tokenizer', ?) "
+                "ON CONFLICT(key) DO NOTHING",
+                (_FTS_TOKENIZER,),
+            )
             row = self._conn.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
