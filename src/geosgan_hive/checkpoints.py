@@ -1212,12 +1212,25 @@ class CheckpointStore:
 
     def _ensure_runs_owner_column(self) -> None:
         """Idempotent durable run ownership: `runs.owner` (lease_owner is only a
-        temporary execution lease)."""
+        temporary execution lease).
+
+        M5-A2 backfill rule (fail closed): v14 has no durable owner, only the
+        CURRENT lease holder. `lease_generation` is bumped on every claim, so
+        a run with lease_generation <= 1 was claimed at most once and its
+        lease_owner IS the original owner — safe to backfill. A run with
+        lease_generation >= 2 was re-claimed at least once: a takeover may
+        have moved the lease, and the original owner CANNOT be established
+        from v14 data — owner stays '' and every ownership check fails closed
+        (no principal id ever equals ''). Runs never claimed / recovered
+        (lease_owner IS NULL) likewise keep owner='' — fail closed, data
+        preserved. Post-v15 runs always have owner set explicitly by
+        create_run, so this backfill runs only once, at migration time."""
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(runs)").fetchall()}
         if "owner" not in cols:
             self._conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
             self._conn.execute(
-                "UPDATE runs SET owner=lease_owner WHERE owner='' AND lease_owner IS NOT NULL"
+                "UPDATE runs SET owner=lease_owner "
+                "WHERE owner='' AND lease_owner IS NOT NULL AND lease_generation <= 1"
             )
 
     def _has_user_data(self) -> bool:

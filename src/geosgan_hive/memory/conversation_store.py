@@ -18,6 +18,7 @@ execution. Disabled by default.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -64,6 +65,16 @@ from .store import (
     _contains_secret,
     source_accessible,
 )
+
+
+def _escape_like(s: str) -> str:
+    """Escape LIKE wildcards (the idempotency-key charset includes '_')."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_iso(s: str) -> datetime:
+    return datetime.fromisoformat(s)
+
 
 #: bounded audit retention per table (metadata only, keep newest)
 MAX_AUDIT_ROWS = 100_000
@@ -272,12 +283,17 @@ class ConversationStore:
         ctx: MemoryActorContext,
         conv: ConversationRecord,
         run_id: str | None,
+        lease_generation: int | None = None,
     ) -> None:
-        """Trusted runtime append (M4B-A2): operator always; agent/supervisor
+        """Trusted runtime append (M4B-A2, M5-A4): operator always; agent/supervisor
         only when bound to the INITIATING user principal who owns the
         conversation (or holds owner/member on its project), and any run_id
-        reference must point at a run durably owned by that initiator. An
-        agent identity alone is never authorization."""
+        reference must point at an ACTIVE run durably owned by that initiator
+        OR by the authoring runtime principal (the run's durable owner). When
+        `lease_generation` is given (M5 trusted binding), the run's lease must
+        still be live and at exactly that generation — a stale worker is
+        refused at the persistence boundary. An agent identity alone is never
+        authorization."""
         if ctx.role.value == "operator":
             return
         initiator = ctx.initiator
@@ -300,15 +316,38 @@ class ConversationStore:
             raise MemoryDeniedError("policy_denied", "initiator cannot access conversation")
         if run_id is not None:
             row = conn.execute(
-                "SELECT 1 FROM runs WHERE run_id=? AND owner=?", (run_id, initiator)
+                "SELECT owner, state, lease_expires_at, lease_generation FROM runs "
+                "WHERE run_id=?", (run_id,)
             ).fetchone()
-            if row is None:
+            # M5-A4: the run must be durably owned by the initiator OR by the
+            # authoring runtime principal (orchestrator runs are owned by the
+            # supervisor principal), and must still be in an active state
+            if row is None or row["owner"] not in (initiator, ctx.principal.id):
                 self._audit(conn, ctx, ConversationOperation.APPEND_RUNTIME.value,
                             MemoryAuditOutcome.DENIED, "invalid_input",
                             conversation_id=conv.conversation_id,
-                            detail="run reference not owned by the initiator")
+                            detail="run reference not durably owned by initiator/runtime")
                 raise MemoryDeniedError(
-                    "invalid_input", "run_id is not durably owned by the initiator")
+                    "invalid_input", "run_id is not durably owned by the initiator "
+                    "or the authoring runtime principal")
+            if row["state"] not in ("running", "waiting_for_provider",
+                                     "ready_to_resume"):
+                self._audit(conn, ctx, ConversationOperation.APPEND_RUNTIME.value,
+                            MemoryAuditOutcome.DENIED, "invalid_input",
+                            conversation_id=conv.conversation_id,
+                            detail="run is not active")
+                raise MemoryDeniedError("invalid_input", "run is not active")
+            if lease_generation is not None:
+                exp = row["lease_expires_at"]
+                live = exp is not None and _parse_iso(exp) > self._now()
+                if int(row["lease_generation"]) != int(lease_generation) or not live:
+                    self._audit(conn, ctx, ConversationOperation.APPEND_RUNTIME.value,
+                                MemoryAuditOutcome.DENIED, "policy_denied",
+                                conversation_id=conv.conversation_id,
+                                detail="stale lease generation at persistence boundary")
+                    raise MemoryDeniedError(
+                        "policy_denied", "stale worker: lease generation moved or "
+                        "expired — write refused")
 
     # ---- row mapping ----------------------------------------------------------
 
@@ -572,9 +611,11 @@ class ConversationStore:
         status: MessageStatus,
         idempotency_key: str | None,
         op: ConversationOperation,
-    ) -> TrustedConversationMessage:
+    ) -> tuple[TrustedConversationMessage, bool]:
         """Atomic append: idempotency replay, atomic seq allocation, quota
-        enforcement, digest — all in the caller's BEGIN IMMEDIATE txn."""
+        enforcement, digest — all in the caller's BEGIN IMMEDIATE txn.
+        Returns (message, created): created=False means an idempotency replay
+        returned the ORIGINAL message."""
         if _contains_secret(inp.content):
             self._audit(conn, ctx, op.value, MemoryAuditOutcome.VALIDATION_FAILED,
                         "credential_refused", conversation_id=conv.conversation_id)
@@ -588,17 +629,48 @@ class ConversationStore:
         if idempotency_key is not None:
             if not IDEMPOTENCY_KEY_PATTERN.match(idempotency_key or ""):
                 raise MemoryValidationError("invalid idempotency_key")
+            # M5-A3: namespaced composite key "<ns>:<key>:<request-digest>".
+            # - same authorized op + same key + same canonical request digest ->
+            #   this lookup (and the UNIQUE constraint) collapse the duplicate
+            #   onto the ORIGINAL message;
+            # - same key with different content/role/author/refs/op -> different
+            #   digest -> EXPLICIT conflict, never silently collapsed;
+            # - "u:" (user) and "r:" (runtime) namespaces never collide;
+            # - the lookup happens only AFTER conversation authorization, and
+            #   the digest binds the author, so another principal cannot
+            #   discover or replay someone else's submission.
+            ns = "u" if op is ConversationOperation.APPEND_USER else "r"
+            req = {
+                "op": op.value, "ns": ns, "role": role.value,
+                "author": ctx.principal.id, "content": inp.content,
+                "source_refs": list(inp.source_refs),
+                "artifact_refs": list(inp.artifact_refs),
+                "run_id": run_id, "status": status.value,
+            }
+            digest = hashlib.sha256(canonical_json(req).encode("utf-8")).hexdigest()
+            composite = f"{ns}:{idempotency_key}:{digest}"
+            pat = f"{ns}:{_escape_like(idempotency_key)}:%"
             row = conn.execute(
                 "SELECT * FROM conversation_messages WHERE conversation_id=? "
-                "AND idempotency_key=?", (conv.conversation_id, idempotency_key),
+                "AND idempotency_key LIKE ? ESCAPE '\\'",
+                (conv.conversation_id, pat),
             ).fetchone()
             if row is not None:
-                # duplicate submission collapses onto the ORIGINAL message
-                self._audit(conn, ctx, op.value, MemoryAuditOutcome.ALLOWED, "ok",
-                            conversation_id=conv.conversation_id,
-                            integrity_sha256=row["integrity_sha256"],
-                            detail="idempotent replay")
-                return self._msg_from_row(row)
+                if row["idempotency_key"] == composite:
+                    # duplicate submission collapses onto the ORIGINAL message
+                    self._audit(conn, ctx, op.value, MemoryAuditOutcome.ALLOWED, "ok",
+                                conversation_id=conv.conversation_id,
+                                integrity_sha256=row["integrity_sha256"],
+                                detail="idempotent replay")
+                    return self._msg_from_row(row), False
+                self._audit(conn, ctx, op.value, MemoryAuditOutcome.DENIED,
+                            "revision_conflict", conversation_id=conv.conversation_id,
+                            detail="idempotency key reused with a different request")
+                raise MemoryConflictError(
+                    "idempotency key already used with a different request digest")
+            stored_key: str | None = composite
+        else:
+            stored_key = None
         settings = self._settings_of(conv)
         msg_count = self._meta_int(conn, f"msg_count:{conv.conversation_id}")
         max_msgs = min(settings.max_messages,
@@ -639,7 +711,7 @@ class ConversationStore:
              msg.author, msg.content, msg.run_id,
              canonical_json(list(msg.source_refs)),
              canonical_json(list(msg.artifact_refs)),
-             msg.status.value, idempotency_key, msg.created_at,
+             msg.status.value, stored_key, msg.created_at,
              msg.integrity_sha256),
         )
         self._bump(conn, f"msg_count:{conv.conversation_id}", 1)
@@ -647,7 +719,7 @@ class ConversationStore:
         self._audit(conn, ctx, op.value, MemoryAuditOutcome.ALLOWED, "created",
                     conversation_id=conv.conversation_id,
                     integrity_sha256=msg.integrity_sha256)
-        return msg
+        return msg, True
 
     def _load_active_conv_for_write(self, conn: sqlite3.Connection,
                                     ctx: MemoryActorContext,
@@ -685,6 +757,28 @@ class ConversationStore:
             return self._append(conn, ctx, conv, inp, role=MessageRole.USER,
                                 run_id=None, status=MessageStatus.COMPLETE,
                                 idempotency_key=idempotency_key,
+                                op=ConversationOperation.APPEND_USER)[0]
+
+    def append_user_message_ex(
+        self,
+        ctx: MemoryActorContext,
+        conversation_id: str,
+        inp: ConversationMessageInput,
+        *,
+        idempotency_key: str | None = None,
+    ) -> tuple[TrustedConversationMessage, bool]:
+        """Like append_user_message but also returns whether THIS call created
+        the message (False = idempotent replay of the original)."""
+        self._check_enabled()
+        if not isinstance(ctx, MemoryActorContext):
+            raise MemoryDeniedError("untrusted_context",
+                                    "ctx must be a MemoryActorContext")
+        with self._txn() as conn:
+            conv = self._load_active_conv_for_write(
+                conn, ctx, conversation_id, ConversationOperation.APPEND_USER)
+            return self._append(conn, ctx, conv, inp, role=MessageRole.USER,
+                                run_id=None, status=MessageStatus.COMPLETE,
+                                idempotency_key=idempotency_key,
                                 op=ConversationOperation.APPEND_USER)
 
     def append_runtime_message(
@@ -697,6 +791,7 @@ class ConversationStore:
         run_id: str | None = None,
         status: MessageStatus = MessageStatus.COMPLETE,
         idempotency_key: str | None = None,
+        lease_generation: int | None = None,
     ) -> TrustedConversationMessage:
         """TRUSTED entry point for assistant/system/tool messages. The role
         must be a runtime role and the author an agent/supervisor/operator —
@@ -719,10 +814,10 @@ class ConversationStore:
                     "archived conversations accept no new messages")
             if conv.project_id is not None:
                 self._require_active_project(conn, conv.project_id)
-            self._authorize_runtime_append(conn, ctx, conv, run_id)
+            self._authorize_runtime_append(conn, ctx, conv, run_id, lease_generation)
             return self._append(conn, ctx, conv, inp, role=role, run_id=run_id,
                                 status=status, idempotency_key=idempotency_key,
-                                op=ConversationOperation.APPEND_RUNTIME)
+                                op=ConversationOperation.APPEND_RUNTIME)[0]
 
     def history(self, ctx: MemoryActorContext, conversation_id: str,
                 query: HistoryQuery) -> ConversationHistory:

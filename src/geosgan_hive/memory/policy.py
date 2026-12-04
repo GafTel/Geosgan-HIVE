@@ -118,6 +118,7 @@ class MemoryPolicy:
         target_owner: str | None = None,
         in_run_scope: bool = False,
         project_role_fn: ProjectRoleFn | None = None,
+        initiator: str | None = None,
     ) -> PolicyDecision:
         deny = lambda why: PolicyDecision(allow=False, reason=why)  # noqa: E731
         allow = lambda why: PolicyDecision(allow=True, reason=why)  # noqa: E731
@@ -159,7 +160,11 @@ class MemoryPolicy:
                     return deny("agent read/search only within an active run scope")
                 if record is not None and not record.retrievable:
                     return deny("record is not retrieval-eligible")
-                if not self._project_scope_ok(principal.id, eff_project, project_role_fn):
+                # M5-A4: the run's authorized project is defined by the
+                # INITIATING user principal's membership, never by the agent
+                # identity itself (an agent is not a project member)
+                scope_pid = initiator if (in_run_scope and initiator) else principal.id
+                if not self._project_scope_ok(scope_pid, eff_project, project_role_fn):
                     return deny("agent outside permitted project scope")
                 return allow("agent scoped read")
             if op is MemoryPermission.SUGGEST:
@@ -172,7 +177,8 @@ class MemoryPolicy:
                     return deny("supervisor read/search only within an active run scope")
                 if record is not None and not record.retrievable:
                     return deny("record is not retrieval-eligible")
-                if not self._project_scope_ok(principal.id, eff_project, project_role_fn):
+                scope_pid = initiator if (in_run_scope and initiator) else principal.id
+                if not self._project_scope_ok(scope_pid, eff_project, project_role_fn):
                     return deny("supervisor outside permitted project scope")
                 return allow("supervisor scoped read")
             if op is MemoryPermission.SUGGEST:

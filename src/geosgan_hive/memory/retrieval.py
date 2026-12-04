@@ -433,7 +433,7 @@ def search(store: MemoryStore, ctx: MemoryActorContext, query: MemoryQuery | dic
         d = store._policy.allows(
             ctx.role, ctx.principal, MemoryPermission.SEARCH,
             project_id=scope.project_id, in_run_scope=ctx.in_run_scope,
-            project_role_fn=ctx.project_role_fn,
+            project_role_fn=ctx.project_role_fn, initiator=ctx.initiator,
         )
         if not d.allow:
             store._audit(conn, ctx, MemoryPermission.SEARCH,

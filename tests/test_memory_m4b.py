@@ -618,11 +618,32 @@ def test_idempotent_append_and_concurrent_ordering(tmp_path):
     m1 = cs.append_user_message(ALICE(), conv.conversation_id,
                                 ConversationMessageInput(content="first"),
                                 idempotency_key="submit-1")
-    # replay with DIFFERENT content collapses onto the original
+    # same key + same request -> replay of the ORIGINAL (M5-A3)
     m2 = cs.append_user_message(ALICE(), conv.conversation_id,
-                                ConversationMessageInput(content="tampered"),
+                                ConversationMessageInput(content="first"),
                                 idempotency_key="submit-1")
     assert m2.message_id == m1.message_id and m2.content == "first" and m2.seq == 1
+    # same key + DIFFERENT content -> explicit conflict, never silently collapsed
+    with pytest.raises(MemoryConflictError):
+        cs.append_user_message(ALICE(), conv.conversation_id,
+                               ConversationMessageInput(content="tampered"),
+                               idempotency_key="submit-1")
+    # user and runtime namespaces do not collide: same raw key in both
+    cp.create_run(run_id="run_a", owner="user:alice", task="t", agent="a", model="fake")
+    rm = cs.append_runtime_message(ctx("supervisor", "s1", run_id="run_a",
+                                       initiator="user:alice"),
+                                   conv.conversation_id,
+                                   ConversationMessageInput(content="first"),
+                                   role=MessageRole.ASSISTANT, run_id="run_a",
+                                   idempotency_key="submit-1")
+    assert rm.seq == 2  # runtime namespace: separate message, no conflict
+    with pytest.raises(MemoryConflictError):
+        cs.append_runtime_message(ctx("supervisor", "s1", run_id="run_a",
+                                      initiator="user:alice"),
+                                  conv.conversation_id,
+                                  ConversationMessageInput(content="different"),
+                                  role=MessageRole.ASSISTANT, run_id="run_a",
+                                  idempotency_key="submit-1")
     # invalid idempotency key rejected
     with pytest.raises(MemoryValidationError):
         cs.append_user_message(ALICE(), conv.conversation_id,
@@ -644,9 +665,9 @@ def test_idempotent_append_and_concurrent_ordering(tmp_path):
     for t in ts:
         t.join()
     seqs = sorted(results)
-    assert seqs == list(range(2, 22))  # 1 taken by m1; unique dense ordering
+    assert seqs == list(range(3, 23))  # 1=user msg, 2=runtime msg; unique dense ordering
     h = cs.history(ALICE(), conv.conversation_id, HistoryQuery(limit=200))
-    assert [m.seq for m in h.messages] == list(range(1, 22))
+    assert [m.seq for m in h.messages] == list(range(1, 23))
     # concurrent duplicate submissions with the SAME key -> exactly one row
     dup: list = []
 
@@ -664,7 +685,8 @@ def test_idempotent_append_and_concurrent_ordering(tmp_path):
         t.join()
     assert len(set(dup)) == 1
     cnt = cp._conn.execute(
-        "SELECT COUNT(*) FROM conversation_messages WHERE idempotency_key='same-key'"
+        "SELECT COUNT(*) FROM conversation_messages "
+        "WHERE idempotency_key LIKE 'u:same-key:%'"
     ).fetchone()[0]
     assert cnt == 1
     assert cs.verify_counters()["ok"]

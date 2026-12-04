@@ -479,6 +479,7 @@ class MemoryStore:
         d = self._policy.allows(
             ctx.role, ctx.principal, op, record=record, project_id=project_id,
             in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+            initiator=ctx.initiator,
         )
         if not d.allow:
             self._audit(conn, ctx, op, MemoryAuditOutcome.DENIED, "policy_denied",

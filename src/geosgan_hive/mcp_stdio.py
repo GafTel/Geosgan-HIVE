@@ -245,22 +245,33 @@ class StdioProcess:
             return bytes(self._err_buf[:MAX_STDIO_STDERR_BYTES])
 
 
-def read_bounded_line(read1) -> bytes | None:
+def read_bounded_line(read1, buf: bytearray | None = None) -> bytes | None:
     """Read one newline-terminated line with a hard cap (returns None on EOF).
-    `read1(n)` is a callable reading up to n bytes."""
-    buf = bytearray()
+    `read1(n)` is a callable reading up to n bytes.
+
+    M5-A1 defect fixed here: `read1` may return MULTIPLE newline-delimited
+    frames in a single chunk (frames coalesce under scheduling/CPU load). Any
+    bytes past the first newline are kept in `buf` — a CALLER-OWNED persistent
+    buffer returned by subsequent calls. Previously those bytes were silently
+    dropped, losing whole JSON-RPC frames (observed as an intermittent 180 s
+    `list_tools` timeout when a server-initiated request and the tools/list
+    response arrived in one chunk)."""
+    if buf is None:
+        buf = bytearray()
     while True:
+        idx = buf.find(b"\n")
+        if idx >= 0:
+            line = bytes(buf[:idx])
+            del buf[: idx + 1]
+            if len(line) > MAX_STDIO_LINE_BYTES:
+                raise McpStdioError(f"stdio line exceeds {MAX_STDIO_LINE_BYTES}B cap")
+            return line
+        if len(buf) > MAX_STDIO_LINE_BYTES:
+            raise McpStdioError(f"stdio line exceeds {MAX_STDIO_LINE_BYTES}B cap")
         chunk = read1(65_536)
         if not chunk:
             return bytes(buf) if buf else None
         buf += chunk
-        idx = buf.find(b"\n")
-        if idx >= 0:
-            if len(buf) > MAX_STDIO_LINE_BYTES:
-                raise McpStdioError(f"stdio line exceeds {MAX_STDIO_LINE_BYTES}B cap")
-            return bytes(buf[:idx])
-        if len(buf) > MAX_STDIO_LINE_BYTES:
-            raise McpStdioError(f"stdio line exceeds {MAX_STDIO_LINE_BYTES}B cap")
 
 
 @contextlib.asynccontextmanager
@@ -315,10 +326,12 @@ async def stdio_transport(server: McpServerConfig, *, work_root: str | None = No
     async def _pump_inbound():
         import mcp.types as types  # lazy: optional mcp extra
 
+        # persistent frame buffer: coalesced frames must never be dropped (M5-A1)
+        inbuf = bytearray()
         try:
             while True:
                 line = await anyio.to_thread.run_sync(
-                    read_bounded_line, proc.proc.stdout.read1)
+                    read_bounded_line, proc.proc.stdout.read1, inbuf)
                 if line is None:
                     break
                 if not line.strip():
