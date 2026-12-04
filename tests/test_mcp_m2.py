@@ -1263,6 +1263,7 @@ def test_r4_stdio_server_initiated_request_is_not_acted_on(tmp_path, stdio_fixtu
     anyio.run(go)
 
 
+@posix_only
 def test_r4b_burst_frames_in_one_chunk_are_all_delivered(tmp_path, stdio_fixture):
     """M5-A1 regression: when a server-initiated request and the tools/list
     response coalesce into ONE pipe chunk, the transport must deliver BOTH.
