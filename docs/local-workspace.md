@@ -45,3 +45,26 @@ The archive/delete controls require an explicit confirmation. Empty archived
 projects and archived conversations can be deleted through their scoped API
 actions. Archive remains a separate state change. See [the disposal notes](persistent-memory-engine-m7.md)
 for the retained copies and the revision rules.
+
+## Scripted profile measurements
+
+These are single observations per profile on the shared Linux x86-64 host
+running Python 3.12.14. A fresh process used four concurrent in-process API
+submissions and a scripted 200 ms model response for each run. Each fixture
+used the same profile caps as CLI startup. Python imports and browser memory
+were outside the measured startup interval.
+
+| Profile | API fixture readiness | Idle RSS | Peak process RSS | Four-run batch | Peak concurrent model calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lightweight | 114 ms | 59.7 MiB | 60.1 MiB | 835 ms | 1 |
+| Balanced | 101 ms | 59.7 MiB | 60.3 MiB | 439 ms | 2 |
+| Performance | 118 ms | 59.7 MiB | 60.3 MiB | 235 ms | 4 |
+
+Cancellation became visible in 6–8 ms. The already-running simulated model
+worker exited around 197–203 ms after cancellation. Idle sampling recorded
+0–0.001 CPU seconds over two seconds. The database and its sidecar files used
+609,576 bytes after the batch and cancellation. The clean core installation
+with dependencies occupied about 305 MiB under `du -sh` on this host. A
+headless Chromium desktop run with a different scripted model took 409 ms.
+Local model loading, real inference, battery use and Windows/Fedora
+performance still need hardware-specific measurements.

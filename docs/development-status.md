@@ -265,3 +265,35 @@ revisions. Test transitive summaries, subsequent user edits, same-project
 authorization and transactional rollback. Document separately managed backups
 and legacy data that cannot be traced reliably. No GitHub writes, remote CI,
 or published releases were recorded.
+
+## Checkpoint 11 — verified qualification and transactional turn fencing
+
+The full locked, non-editable Linux regression passed on ac397bb with 1,433
+tests and 16 warnings. The previous API-runtime snapshot passed 1,431 tests
+with 16 warnings. The ac397bb wheel and normalized sdist rebuilt byte for
+byte in a separate checkout. Both passed clean offline Linux installations,
+empty-directory CLI smoke and zero-cost capability checks. Chromium verified
+durable turns on the installed package at desktop and mobile widths. All
+17 offline examples passed using the installed package and the documented
+working directory where required. The v13-to-v15 drill upgraded a copy
+containing a synthetic run, proved the stable checkout refused the migrated
+file, and successfully restored a usable v13 copy.
+
+Commit 951b1fc adds the default conversation test using the real zero-cost
+gateway with a simulated final transport. It verified a loopback Ollama
+reservation for the exact request, including framed history, and zero reserved
+cost. Commit cbf1b6b closes a lease-takeover race between binding validation
+and the user message transaction. The synthetic race failed before the fix
+and the broad conversation/memory subset passed 83 tests after it. A new
+locked installed regression for cbf1b6b is running at
+`/workspace/hive-mission-evidence/durable-turn-api/lease-qualified/pytest.log`.
+The resource measurements are in [the workspace guide](local-workspace.md).
+
+Exact next action after collecting the ongoing regression is to turn
+`/workspace/hive-mission-evidence/durable-turn-api/qualification/derived-privacy-probe.py`
+into a failing source-forget regression. It reproduced both one- and two-hop
+derived summaries remaining visible, with two affected revisions retained.
+Use durable, scope-bound lineage generated only by reviewed consolidations.
+On forget/delete, redact affected live content and revisions transactionally
+while preserving independent revisions. Include upgrade, rollback, bound
+checks, existing data limits and backup behavior before release claims.
