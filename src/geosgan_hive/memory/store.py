@@ -1116,7 +1116,9 @@ class MemoryStore:
         Transitions active/archived rows past expires_at to expired, using the
         trusted clock. Returns the number swept."""
         self._check_enabled()
-        batch = min(batch or self._limits.sweep_batch, self._limits.sweep_batch)
+        if batch is not None and (type(batch) is not int or batch < 1):
+            raise MemoryValidationError("expiration sweep batch must be a positive integer")
+        batch = self._limits.sweep_batch if batch is None else min(batch, self._limits.sweep_batch)
         swept = 0
         with self._txn() as conn:
             rows = conn.execute(

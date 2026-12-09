@@ -671,6 +671,8 @@ def test_future_records_do_not_starve_expiration_sweep(tmp_path):
     due = store.create(ALICE(), {"memory_type": "semantic", "content": "due",
                                 "retention": "expiring", "expires_in_seconds": 10})
     now[0] += timedelta(seconds=30)
+    with pytest.raises(MemoryValidationError, match="positive integer"):
+        store.sweep_expired(OP(), batch=-1)
     assert store.sweep_expired(OP()) == 1
     assert store.get(OP(), due.memory_id).state is LifecycleState.EXPIRED
     assert store.get(OP(), future.memory_id).state is LifecycleState.ACTIVE
