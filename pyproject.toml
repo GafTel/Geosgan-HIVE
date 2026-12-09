@@ -70,6 +70,9 @@ geosgan-hive = "geosgan_hive.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+geosgan_hive = ["default-team.yaml"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

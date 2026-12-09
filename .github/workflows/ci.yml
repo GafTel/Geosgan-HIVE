@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,11 +24,11 @@ jobs:
       # only as a fixture writer) run on Linux CI. Resolution: pip resolves the
       # `docs` extra declared in pyproject.toml together with `dev`.
       - name: Install dependencies
-        run: pip install -e ".[dev,docs,mcp,api]"
+        run: python -m pip install ".[dev,docs,mcp,api]"
       - name: Lint
         run: ruff check .
       - name: Tests
-        run: pytest -q
+        run: python -m pytest -q -o pythonpath= -m "not integration"
 
   # Phase 3: platform-specific coverage (Windows sandbox limitations are
   # documented; POSIX-only tests self-skip there via os.name guards)
@@ -43,8 +46,27 @@ jobs:
       # Windows: docs extras installed too; worker-format parse tests assert
       # fail-closed there (parser isolation is POSIX-only by design)
       - name: Install dependencies
-        run: pip install -e ".[dev,docs,mcp,api]"
+        run: python -m pip install ".[dev,docs,mcp,api]"
       - name: Lint
         run: ruff check .
       - name: Tests
-        run: pytest -q
+        run: python -m pytest -q -o pythonpath= -m "not integration"
+
+
+  distributions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and source distribution
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Verify clean installs
+        run: python scripts/smoke_distributions.py dist

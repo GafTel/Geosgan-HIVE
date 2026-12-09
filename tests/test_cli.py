@@ -102,3 +102,37 @@ def test_cli_async_flag_runs_arun_offline(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "async done" in out
     assert "Usage summary:" in out
+
+
+def test_bundled_team_ignores_ambient_model_overrides(tmp_path, monkeypatch, capsys, no_network):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("geosgan_hive.cli.default_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setenv("HIVE_SUPERVISOR_MODEL", "openai/gpt-4o")
+    monkeypatch.setenv("HIVE_AGENT_DEVELOPER_MODEL", "mistral/mistral-large-latest")
+    monkeypatch.setenv("OLLAMA_API_BASE", "https://example.invalid")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.delenv("HIVE_CONFIG", raising=False)
+    monkeypatch.delenv("HIVE_CONFIG_PATH", raising=False)
+
+    assert main(["--capabilities", "--json", "--checkpoint", str(tmp_path / "run.db")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["supervisor"]["model"] == "ollama/llama3.2"
+    assert {agent["model"] for agent in report["agents"]} == {"ollama/llama3.2"}
+    assert report["zero_cost_mode"]["cloud_zero_cost_configured"]
+
+
+def test_installed_offline_demo(tmp_path, monkeypatch, capsys, no_network):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HIVE_CONFIG", str(tmp_path / "absent.yaml"))
+    assert main(["--offline-demo"]) == 0
+    assert "Route: researcher" in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
+
+
+def test_explicit_config_environment_alias(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HIVE_CONFIG", str(tmp_path / "missing.yaml"))
+    assert main(["task"]) == 2
+    assert "missing.yaml" in capsys.readouterr().err

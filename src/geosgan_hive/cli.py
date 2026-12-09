@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -12,7 +13,7 @@ from .agent_config import CheckpointConfig, load_hive_config
 from .approvals import ApprovalManager
 from .checkpoints import CheckpointStore, ToolExecutionStatus
 from .cloud_profiles import LocalOllamaAdapter
-from .config import Settings
+from .config import Settings, default_state_dir, load_default_config
 from .errors import ApprovalError, ConfigError, HiveError
 from .factory import build_team
 from .gateway import ModelGateway
@@ -74,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--agents-config",
         default=None,
-        help="Team YAML config (default: HIVE_CONFIG env var or config/agents.yaml)",
+        help="Team YAML config (default: HIVE_CONFIG or the bundled local-only team)",
     )
     parser.add_argument(
         "--catalog-path",
@@ -230,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
                              "providers, zero-cost mode, outbound mode, document deps/"
                              "formats, platform support, workspace, limits; no secrets) "
                              "and exit")
+    parser.add_argument("--offline-demo", action="store_true",
+                        help="Run a scripted collaboration demo without a model server")
     args = parser.parse_args(argv)
 
     management = bool(
@@ -243,6 +246,13 @@ def main(argv: list[str] | None = None) -> int:
         or args.start_run or args.doc_read or args.doc_prepare or args.doc_status
         or args.doc_publish or args.capabilities
     )
+    if args.offline_demo:
+        if management or args.task is not None:
+            parser.error("--offline-demo runs a fixed scenario and accepts no task or operation")
+        from .demo import run_offline_demo
+
+        return run_offline_demo()
+
     if args.task is None and not management:
         parser.error("task is required unless a management command is used "
                      "(--list-suspended/--show/--resume/--cancel-run/--recovery-worker/"
@@ -252,7 +262,17 @@ def main(argv: list[str] | None = None) -> int:
     config_path = Path(args.agents_config) if args.agents_config else settings.config_path
     usage_log = Path(args.usage_log) if args.usage_log else settings.usage_log
     try:
-        config = load_hive_config(config_path)
+        if config_path is None:
+            config = load_default_config()
+            state_dir = default_state_dir()
+            store_config = config.checkpoint
+            assert store_config is not None and config.tools is not None
+            config.checkpoint = store_config.model_copy(update={
+                "path": str(state_dir / "checkpoints.db"),
+            })
+            config.tools.workspace_root = str(state_dir / "workspace")
+        else:
+            config = load_hive_config(config_path)
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
@@ -271,7 +291,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    store = _open_store(config, args.checkpoint) if config.checkpoint is not None else None
+    try:
+        if config_path is None:
+            state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        store = _open_store(config, args.checkpoint) if config.checkpoint is not None else None
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Could not open checkpoint store ({type(exc).__name__}).", file=sys.stderr)
+        return 2
     try:
         if args.list_suspended and store is not None:
             suspended = store.list_suspended()
@@ -425,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_delay_seconds=settings.retry_max_delay_seconds,
             ),
             default_timeout_seconds=settings.default_timeout_seconds,
+            environ={} if config_path is None else None,
         )
         # Phase 4: a cloud block must always run with the zero-cost gate wired.
         # The only production adapter today is local Ollama inference (cost 0.0,
@@ -655,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
                             "effective_tools": eff_tools(s),
                             "delegation": s.permissions.allow_delegation}
                            for s in config.agents],
-                "supervisor": {"name": config.supervisor.name,
+                "supervisor": {"name": config.supervisor.name, "model": config.supervisor.model,
                                "effective_tools": eff_tools(config.supervisor)},
                 "model_providers": sorted(
                     {config.supervisor.model.split("/", 1)[0]}
@@ -938,6 +965,14 @@ def main(argv: list[str] | None = None) -> int:
             store.close()
 
     _print_result(result)
+    if config_path is None and (result.failed or result.suspended):
+        print(
+            "Local inference requires a running Ollama server on localhost:11434 "
+            "with llama3.2 installed. GEOSGAN HIVE never downloads models. "
+            "Use --offline-demo to try the workflow without Ollama.",
+            file=sys.stderr,
+        )
+        return 1
     print("\nUsage summary:")
     for name, summary in tracker.summary_by_agent().items():
         cost = f"${summary.cost_usd:.6f}" if summary.cost_usd is not None else "unknown"

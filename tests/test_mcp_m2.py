@@ -624,7 +624,10 @@ def test_malformed_and_sse_and_oversize(tmp_path, mcp_http_server):
     reg = make_registry(http_server_cfg())
     # malformed JSON -> clean failure
     McpFixtureHandler.mode = "malformed"
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+    # The SDK discards malformed frames and waits for a valid reply until its
+    # read deadline. Exercise that failure with a short fixture-only deadline.
+    mgr, store, run_id, lease = make_manager(
+        tmp_path, reg, port=mcp_http_server, op_timeout_seconds=2.0)
 
     async def go():
         with pytest.raises(McpClientError):  # malformed JSON-RPC frame -> clean failure
