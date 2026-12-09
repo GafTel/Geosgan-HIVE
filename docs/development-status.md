@@ -343,3 +343,27 @@ and `lineage/demos/summary.log`.
 
 The complete offline regression on the locked installed b156760 package finished
 with 1440 passed, 16 warnings in 435.31s (0:07:15) Subsequent commits update documentation.
+
+## Checkpoint 13 — private attachments and GitHub review
+
+The attachment runtime is dd6fb46 on `feat/private-attachments`.
+Owners can upload, list, download and remove bounded files through the
+authenticated conversation API and local browser. Storage is a separate
+SQLite table with foreign-key cleanup, added compatibly to schema 16.
+Attachment data never enters the conversation prompt or tool context.
+The installed package matched all 86 runtime source and asset files.
+Forty targeted tests passed, including filename and size checks, owner
+isolation, digest mismatch, quota, archive and cascaded deletion.
+Chromium verified upload, download and removal using a scripted local
+server. Full offline regression is in
+`/workspace/hive-mission-evidence/attachments/pytest.log`.
+
+The GitHub connector now grants repository access. The verified lineage
+checkpoint bb04cb2 was pushed to its development branch and draft PR #10
+was opened against main. The PR workflow run is 48421459307 and the push
+run is 48421411130. Main remains at 069c11a. After the attachment regression
+passes, push the attachment branch and open a stacked draft against
+`feat/consolidation-lineage`. Collect both sets of CI results and fix any
+failures. The next local workflow is revision-bound memory editing that
+preserves retention and provenance. Official quota regeneration telemetry
+is still unavailable.
