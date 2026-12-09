@@ -27,3 +27,18 @@ For a future Android or GrapheneOS client, evaluate the app sandbox, Android
 Keystore and scoped storage independently. Keep the core offline-capable and
 separate. Battery, memory and local inference performance require device
 measurements before making compatibility claims.
+
+## Verification and release gates
+
+| Boundary | Regression evidence | Remaining validation |
+| --- | --- | --- |
+| Provider selection, quota and fallback | `test_cloud_gate_prod.py`, `test_quota_engine.py`, `test_routing_gate.py` | Re-run the exact installed suite and prove that the normal conversational run path uses the same gateway. |
+| Stored or indirect prompt injection | `test_memory_m5.py`, `test_web_retrieval.py`, `test_parser_isolation.py` | Verify each new ingestion route and confirm model text cannot alter tool or provider grants. |
+| API identity and run lifecycle | `test_memory_api.py`, `test_app_api.py`, `test_run_admission.py` | Exercise conversation retries, cancellation and terminal writes at model-run boundaries. |
+| File and external access | `test_sandbox.py`, `test_tool_gateway.py`, `test_outbound.py` | Verify platform capability checks before expanding tool availability. |
+| Retention and sensitive content | `test_memory_m2.py`, `test_memory_m7.py` | Review derived copy provenance and backup retention before making deletion claims. |
+
+Existing security events record bounded identifiers and reason codes. SQLite
+audit rows can be modified by a compromised trusted host account. Evaluate
+tamper-evident logging only for deployments that have an independently
+protected integrity anchor, a retention policy and a concrete audit need.
