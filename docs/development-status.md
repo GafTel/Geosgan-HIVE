@@ -131,3 +131,19 @@ On the Linux Python 3.12.14 host, a synthetic run of 2,500 SQLite memory
 creates at a 500-row audit cap took 5.592 seconds before sequence-cutoff
 pruning and 4.737 seconds after. Both retained exactly 500 rows. This was
 one paired run on a shared test host and does not establish a performance SLA.
+
+## Recovery and first Security Engine checkpoint
+
+The restored checkout was clean at 2a27831. Its exact locked installed suite
+finished with 1,427 passed and 16 warnings. This checkpoint quotes every
+stored history record on a single line, including embedded newline and Unicode
+line separators. The expanded regression failed before the fix and all 22
+M5 tests passed afterward. See [the threat model](threat-model.md).
+
+The native Goal is active. The available platform controls expose neither
+official quota reset timestamps nor a verified trigger for full regeneration,
+so quota-based automatic resumption is unverified. If execution is interrupted,
+resume here after confirming quota availability, inspect the installed
+regression log, then wire normal conversation turns through the M5 binding
+and lease boundary. GitHub development writes remain blocked by the previously
+reported HTTP 403 until the connector grant changes.

@@ -24,6 +24,7 @@ runtime system prompt stays separate and comes from runtime config only.
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -375,7 +376,7 @@ class ConversationRunner:
         for m in msgs:
             rv = m.role.value
             role = rv if rv in ("user", "assistant") else "stored_" + rv
-            history_lines.append(f"[{role} | {m.author} | seq {m.seq}] {m.content}")
+            history_lines.append(f"[{role} | {m.author} | seq {m.seq}] {json.dumps(m.content)}")
         if truncated:
             history_lines.append(TRUNCATION_MARKER)
         history_lines.append(HISTORY_FOOTER)
