@@ -58,7 +58,7 @@ The four targeted API tests and 13 CLI/privacy tests passed locally. The
 parser-worker assertion fix from 0297d54 is included here.
 See [persistent-memory-engine-m8.md](persistent-memory-engine-m8.md).
 
-## Checkpoint 5 — local graphical workspace and resource controls
+## Checkpoint 5 — local graphical workspace and resource controls (dd83d85)
 
 `feat/local-workspace` adds a charcoal-and-gold browser workspace, a loopback
 server option and lightweight/balanced/performance caps. Headless Chromium
@@ -67,6 +67,15 @@ automatic and selected-agent runs. The latest focused run passed 22 tests.
 The first cumulative M8 run exposed a same-project sharing regression in
 M7. This branch restores the existing membership-authorized project listing
 and recall behavior while keeping agent recall bound to its trusted project.
+
+## Checkpoint 6 — distribution preparation
+
+`feat/portable-distribution` adds a hash-bearing uv lock, an immutable
+Actions toolchain, wheel/sdist generation, optional host-specific offline
+wheelhouse staging, checksum manifests and an offline browser CI job. The
+installation guide covers user-level Windows and Linux paths, backup, upgrade
+and rollback. Platform claims remain limited to platforms actually exercised.
+The inherited package version remains 0.9.0 pending a qualified release.
 
 ## Remote write blocker
 
