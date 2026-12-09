@@ -1,13 +1,39 @@
 """Build unsigned source and wheel artifacts for one commit and calculate hashes."""
 
 import argparse
+import gzip
 import hashlib
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def normalize_sdist(path: Path, epoch: int) -> None:
+    """Canonicalize metadata of the sdist produced by the local build frontend."""
+    output = path.with_suffix(".canonical")
+    try:
+        with (tarfile.open(path, "r:gz") as source, output.open("wb") as file,
+              gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=epoch) as compressed,
+              tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as target):
+            for member in sorted(source.getmembers(), key=lambda item: item.name):
+                member.mtime = epoch
+                member.uid = member.gid = 0
+                member.uname = member.gname = "root"
+                member.pax_headers = {}
+                member.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
+                stream = source.extractfile(member) if member.isfile() else None
+                if stream is None:
+                    target.addfile(member)
+                else:
+                    with stream:
+                        target.addfile(member, stream)
+        output.replace(path)
+    finally:
+        output.unlink(missing_ok=True)
 
 
 def main() -> None:
@@ -33,6 +59,8 @@ def main() -> None:
         [sys.executable, "-m", "build", "--outdir", output], cwd=ROOT,
         env={**os.environ, "SOURCE_DATE_EPOCH": epoch}, check=True,
     )
+    [sdist] = output.glob("*.tar.gz")
+    normalize_sdist(sdist, int(epoch))
     if args.wheelhouse:
         requirements = output / "requirements-api.txt"
         subprocess.run(["uv", "export", "--locked", "--extra", "api", "--no-emit-project",
