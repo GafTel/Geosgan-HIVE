@@ -31,15 +31,16 @@ function list(id, items, fallback) {
   byId(id).replaceChildren(...(items.length ? items : [element("li", fallback)]));
 }
 
-async function request(path, { method = "GET", data, blob = false } = {}) {
+async function request(path, { method = "GET", data, blob = false, file } = {}) {
   const generation = ui.generation;
   const response = await fetch(path, {
     method,
     headers: {
       "Authorization": `Bearer ${ui.token}`,
-      ...(data === undefined ? {} : { "Content-Type": "application/json" })
+      ...(file ? { "Content-Type": "application/octet-stream" } :
+        data === undefined ? {} : { "Content-Type": "application/json" })
     },
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body: file ?? (data === undefined ? undefined : JSON.stringify(data)),
     cache: "no-store",
     credentials: "omit",
     redirect: "error"
@@ -51,10 +52,13 @@ async function request(path, { method = "GET", data, blob = false } = {}) {
   }
   if (!response.ok) {
     if (response.status === 403) throw new Error("Your token cannot perform this action.");
-    if (response.status === 404) throw new Error("This item is unavailable.");
+    if (response.status === 404) {
+      throw Object.assign(new Error("This item is unavailable."), { status: 404 });
+    }
     if (response.status === 409) throw new Error("The item changed or cannot be updated.");
     throw new Error(`The local API returned ${response.status}.`);
   }
+  if (response.status === 204) return null;
   return blob ? response.blob() : response.json();
 }
 
@@ -79,7 +83,7 @@ function lock() {
   ui.pendingTurn = null;
   ui.capabilities = null;
   for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
-    "conversation-list", "conversation-history", "memory-list", "approval-list", "agent-list"]) {
+    "conversation-list", "conversation-history", "attachment-list", "memory-list", "approval-list", "agent-list"]) {
     byId(id).replaceChildren();
   }
   byId("run-detail").textContent = "Select a run.";
@@ -89,6 +93,7 @@ function lock() {
     byId(id).replaceChildren();
   }
   byId("append-message").hidden = true;
+  byId("attachments").hidden = true;
   byId("more-history").hidden = true;
   document.querySelectorAll("form").forEach((form) => form.reset());
   byId("workspace").hidden = true;
@@ -225,6 +230,9 @@ async function loadHistory(conversationId, next) {
     ui.conversation = conversationId;
     ui.cursor = 0;
     byId("conversation-history").replaceChildren();
+    byId("attachments").hidden = true;
+    byId("upload-attachment").reset();
+    byId("attachment-list").replaceChildren();
     byId("append-message").hidden = true;
   }
   const id = encodeURIComponent(conversationId);
@@ -235,6 +243,35 @@ async function loadHistory(conversationId, next) {
   ui.cursor = history.next_after_seq;
   byId("more-history").hidden = !history.has_more;
   byId("append-message").hidden = ui.capabilities.operator;
+  if (!next && !ui.capabilities.operator) await refreshAttachments(conversationId);
+}
+
+async function refreshAttachments(conversationId) {
+  const path = `/v1/conversations/${encodeURIComponent(conversationId)}/attachments`;
+  let result;
+  try {
+    result = await request(path);
+  } catch (error) {
+    if (error.status === 404) return;
+    throw error;
+  }
+  if (ui.conversation !== conversationId) return;
+  byId("attachments").hidden = false;
+  byId("upload-attachment").hidden = !result.writable;
+  list("attachment-list", result.items.map((file) => {
+    const url = `${path}/${encodeURIComponent(file.attachment_id)}`;
+    const item = row(file.name, element("p", `${file.size} bytes`));
+    const controls = element("div");
+    controls.className = "actions";
+    controls.append(action("Download", () => download(url, file.name)),
+      action("Remove", async () => {
+        if (!window.confirm("Remove this attachment from the conversation?")) return;
+        await request(url, { method: "DELETE" });
+        if (ui.conversation === conversationId) await refreshAttachments(conversationId);
+      }));
+    item.append(controls);
+    return item;
+  }), "No files attached.");
 }
 
 async function refreshMemory() {
@@ -363,6 +400,19 @@ onForm("create-conversation", async () => {
   byId("create-conversation").reset();
   await refreshConversations();
   await loadHistory(item.conversation_id, false);
+});
+onForm("upload-attachment", async () => {
+  const conversationId = ui.conversation;
+  const file = byId("attachment-file").files[0];
+  if (!file || file.size < 1 || file.size > 256 * 1024) {
+    throw new Error("Choose a nonempty file up to 256 KiB.");
+  }
+  const id = encodeURIComponent(conversationId);
+  await request(`/v1/conversations/${id}/attachments?name=${encodeURIComponent(file.name)}`,
+    { method: "POST", file });
+  if (ui.conversation !== conversationId) return;
+  byId("upload-attachment").reset();
+  await refreshAttachments(conversationId);
 });
 onForm("append-message", async (submitter) => {
   const conversation = ui.conversation;

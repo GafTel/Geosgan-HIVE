@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -24,10 +25,12 @@ from ..memory import (
 from ..memory.consent import SensitiveNoteRequest
 from ..memory.consolidation import ConsolidationRequest
 from ..memory.contracts import MEMORY_ID_PATTERN, PROJECT_ID_PATTERN, canonical_json
+from ..memory.conversation_store import MAX_ATTACHMENT_BYTES
 from ..memory.integration import ConversationRunner, resolve_binding
 from ..memory.retrieval import MemoryQuery, RetrievalLimits, search
 from ..memory.store import (
     MemoryConflictError,
+    MemoryCorruptionError,
     MemoryDeniedError,
     MemoryDisabledError,
     MemoryNotFoundError,
@@ -167,6 +170,47 @@ def register_memory_routes(
                 return conversations.archive(ctx, conversation_id, expected_revision=body.revision)
             conversations.delete(ctx, conversation_id, expected_revision=body.revision)
             return {"status": "deleted"}
+
+    @app.get("/v1/conversations/{conversation_id}/attachments")
+    def list_attachments(conversation_id: str, ctx=memory_actor):
+        with _errors():
+            return conversations.list_attachments(ctx, conversation_id)
+
+    @app.post("/v1/conversations/{conversation_id}/attachments", status_code=201)
+    async def upload_attachment(
+        conversation_id: str, name: Annotated[str, Query(min_length=1, max_length=180)],
+        request: Request, ctx=memory_actor,
+    ):
+        from starlette.concurrency import run_in_threadpool
+
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, detail=error_body(415))
+        data = await request.body()
+        if len(data) > min(MAX_ATTACHMENT_BYTES, config.max_response_bytes):
+            raise HTTPException(413, detail=error_body(413))
+        with _errors():
+            return await run_in_threadpool(
+                conversations.add_attachment, ctx, conversation_id, name, data,
+            )
+
+    @app.get("/v1/conversations/{conversation_id}/attachments/{attachment_id}")
+    def download_attachment(conversation_id: str, attachment_id: str, ctx=memory_actor):
+        try:
+            with _errors():
+                name, content = conversations.get_attachment(ctx, conversation_id, attachment_id)
+        except MemoryCorruptionError:
+            raise HTTPException(404, detail=error_body(404)) from None
+        if len(content) > config.max_response_bytes:
+            raise HTTPException(413, detail=error_body(413))
+        disposition = f"attachment; filename=attachment; filename*=UTF-8''{quote(name, safe='')}"
+        return Response(content, media_type="application/octet-stream",
+                        headers={"Content-Disposition": disposition})
+
+    @app.delete("/v1/conversations/{conversation_id}/attachments/{attachment_id}", status_code=204)
+    def delete_attachment(conversation_id: str, attachment_id: str, ctx=memory_actor):
+        with _errors():
+            conversations.delete_attachment(ctx, conversation_id, attachment_id)
+        return Response(status_code=204)
 
     @app.get("/v1/conversations/{conversation_id}/messages")
     def history(conversation_id: str, limit: Page = 25,

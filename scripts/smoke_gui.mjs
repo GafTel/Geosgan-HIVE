@@ -53,6 +53,22 @@ try {
   await page.locator("#conversation-history").getByText("An offline durable turn.").waitFor();
   await page.locator("#conversation-history").getByText("e2e done").waitFor();
 
+  await page.getByLabel("File (up to 256 KiB)").setInputFiles({
+    name: "offline.txt", mimeType: "text/plain", buffer: Buffer.from("private offline attachment"),
+  });
+  await page.getByRole("button", { name: "Attach file" }).click();
+  const attachment = page.locator("#attachment-list").getByRole("listitem").filter({
+    hasText: "offline.txt",
+  });
+  await attachment.waitFor();
+  const downloaded = page.waitForEvent("download");
+  await attachment.getByRole("button", { name: "Download" }).click();
+  const file = await downloaded;
+  if (file.suggestedFilename() !== "offline.txt") throw new Error("Unexpected attachment filename");
+  page.once("dialog", dialog => dialog.accept());
+  await attachment.getByRole("button", { name: "Remove" }).click();
+  await page.locator("#attachment-list").getByText("No files attached.").waitFor();
+
 
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   await page.getByLabel("Memory text").fill("An offline workspace memory.");

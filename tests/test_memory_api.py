@@ -299,3 +299,80 @@ async def test_default_conversation_turn_uses_zero_cost_gateway(tmp_path, monkey
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_private_attachment_lifecycle_and_boundaries(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True})
+    headers = {"Content-Type": "application/octet-stream"}
+    try:
+        async with (
+            make_client(rt, token=CL_TOK) as owner,
+            make_client(rt, token=CL2_TOK) as other,
+            make_client(rt, token=OP_TOK) as operator,
+        ):
+            created = await owner.post("/v1/conversations", json={"title": "Files"})
+            conversation = created.json()
+            base = f"/v1/conversations/{conversation['conversation_id']}"
+            url = f"{base}/attachments"
+            assert (await other.get(url)).status_code == 404
+            assert (await operator.get(url)).status_code == 404
+            assert (await owner.post(url, params={"name": "file"}, json={})).status_code == 415
+            for name in ("../escape", "bad\\name", "bad\r\nname", "bad\u202ename"):
+                invalid = await owner.post(
+                    url, params={"name": name}, content=b"a", headers=headers,
+                )
+                assert invalid.status_code == 422
+            oversized = await owner.post(url, params={"name": "large"},
+                                         content=b"x" * (256 * 1024 + 1), headers=headers)
+            assert oversized.status_code == 413
+            body = b"<script>untrusted</script>\x00"
+            added = await owner.post(url, params={"name": "prueba ñ.html"},
+                                     content=body, headers=headers)
+            assert added.status_code == 201
+            file = added.json()
+            item = f"{url}/{file['attachment_id']}"
+            assert (await owner.get(url)).json() == {"items": [file], "writable": True}
+            assert (await other.get(item)).status_code == 404
+            assert (await other.delete(item)).status_code == 404
+            another = (await owner.post("/v1/conversations", json={"title": "Other"})).json()
+            sibling = f"/v1/conversations/{another['conversation_id']}/attachments"
+            assert (await owner.get(f"{sibling}/{file['attachment_id']}")).status_code == 404
+            downloaded = await owner.get(item)
+            assert downloaded.content == body
+            assert downloaded.headers["content-type"] == "application/octet-stream"
+            assert downloaded.headers["content-disposition"].startswith("attachment;")
+            assert "%C3%B1" in downloaded.headers["content-disposition"]
+            assert downloaded.headers["x-content-type-options"] == "nosniff"
+            with rt.store._lock, rt.store._conn:
+                rt.store._conn.execute(
+                    "UPDATE conversation_attachments SET sha256=? WHERE attachment_id=?",
+                    ("0" * 64, file["attachment_id"]),
+                )
+            rejected = await owner.get(item)
+            assert rejected.status_code == 404 and body not in rejected.content
+            for index in range(7):
+                response = await owner.post(url, params={"name": f"file-{index}"},
+                                            content=b"a", headers=headers)
+                assert response.status_code == 201
+            assert (await owner.post(url, params={"name": "extra"},
+                                     content=b"b", headers=headers)).status_code == 409
+            assert (await owner.delete(item)).status_code == 204
+            assert (await owner.get(item)).status_code == 404
+            archived = await owner.post(f"{base}/disposal", json={
+                "revision": conversation["revision"], "action": "archive",
+            })
+            assert archived.status_code == 200
+            assert (await owner.get(url)).json()["writable"] is False
+            denied = await owner.post(url, params={"name": "archived"},
+                                      content=b"x", headers=headers)
+            assert denied.status_code == 404
+            removed = await owner.post(f"{base}/disposal", json={
+                "revision": archived.json()["revision"], "action": "delete",
+            })
+            assert removed.status_code == 200
+            remaining = rt.store._conn.execute("SELECT COUNT(*) FROM conversation_attachments")
+            assert remaining.fetchone()[0] == 0
+    finally:
+        rt.shutdown()
+        rt.store.close()
