@@ -297,6 +297,22 @@ for line in sys.stdin:
                                          "method": "sampling/createMessage",
                                          "params": {"messages": [], "maxTokens": 8}}) + "\\n")
             sys.stdout.flush()
+        if mode == "server_req_burst":
+            # M5-A1 regression: server-initiated request AND the tools/list
+            # response written in ONE write() — they coalesce into a single
+            # pipe chunk; the client transport must deliver BOTH frames
+            result0 = {"tools": [{"name": "echo", "description": "untrusted",
+                                  "inputSchema": __SCHEMA__},
+                                 {"name": "env", "description": "report env keys",
+                                  "inputSchema": {"type": "object",
+                                                  "additionalProperties": False}}]}
+            burst = (json.dumps({"jsonrpc": "2.0", "id": "srv-1",
+                                 "method": "sampling/createMessage",
+                                 "params": {"messages": [], "maxTokens": 8}}) + "\\n"
+                     + json.dumps({"jsonrpc": "2.0", "id": mid, "result": result0}) + "\\n")
+            sys.stdout.write(burst)
+            sys.stdout.flush()
+            continue
         result = {"tools": [{"name": "echo", "description": "untrusted",
                              "inputSchema": __SCHEMA__},
                             {"name": "env", "description": "report env keys",
@@ -608,7 +624,10 @@ def test_malformed_and_sse_and_oversize(tmp_path, mcp_http_server):
     reg = make_registry(http_server_cfg())
     # malformed JSON -> clean failure
     McpFixtureHandler.mode = "malformed"
-    mgr, store, run_id, lease = make_manager(tmp_path, reg, port=mcp_http_server)
+    # The SDK discards malformed frames and waits for a valid reply until its
+    # read deadline. Exercise that failure with a short fixture-only deadline.
+    mgr, store, run_id, lease = make_manager(
+        tmp_path, reg, port=mcp_http_server, op_timeout_seconds=2.0)
 
     async def go():
         with pytest.raises(McpClientError):  # malformed JSON-RPC frame -> clean failure
@@ -1247,6 +1266,50 @@ def test_r4_stdio_server_initiated_request_is_not_acted_on(tmp_path, stdio_fixtu
     anyio.run(go)
 
 
+@posix_only
+def test_r4b_burst_frames_in_one_chunk_are_all_delivered(tmp_path, stdio_fixture):
+    """M5-A1 regression: when a server-initiated request and the tools/list
+    response coalesce into ONE pipe chunk, the transport must deliver BOTH.
+    (Pre-fix, read_bounded_line dropped every frame after the first newline in
+    a chunk — observed as an intermittent 180 s list_tools timeout under load.)"""
+    import anyio
+    cfg = stdio_server_cfg(stdio_fixture)
+    cfg["transport"]["args"] = ["--mode", "server_req_burst"]
+    reg = make_registry(cfg)
+    mgr, store, run_id, lease = make_manager(tmp_path, reg, allow_stdio=True,
+                                              op_timeout_seconds=30.0)
+
+    async def go():
+        sess = await mgr.open("s1", run_id=run_id, lease_owner="w1",
+                              lease_generation=lease)
+        assert set(sess.bindings) == {"echo", "env"}
+        res = await mgr.call_tool(sess, "echo", {"text": "ok"}, run_id=run_id,
+                                  lease_owner="w1", lease_generation=lease)
+        assert res["content_text"] == "echo:ok"
+        await sess.close()
+
+    anyio.run(go)
+
+
+def test_read_bounded_line_keeps_coalesced_frames():
+    """Direct unit regression for the M5-A1 frame-loss defect: one read1 chunk
+    carrying three newline-delimited frames must yield all three lines."""
+    from geosgan_hive.mcp_stdio import read_bounded_line
+    chunks = iter([b"line1\nline2\nline3\n", b"", b""])
+
+    def read1(n):
+        return next(chunks)
+
+    buf = bytearray()
+    assert read_bounded_line(read1, buf) == b"line1"
+    assert read_bounded_line(read1, buf) == b"line2"
+    assert read_bounded_line(read1, buf) == b"line3"
+    assert read_bounded_line(read1, buf) is None  # EOF after buffer drained
+    # single-call form (no shared buffer) still works for one line per chunk
+    chunks2 = iter([b"only\n", b""])
+    assert read_bounded_line(lambda n: next(chunks2)) == b"only"
+
+
 # ---- R5: experimental stdio hardening ---------------------------------------------------
 
 @posix_only
@@ -1338,8 +1401,12 @@ def test_r5_descendant_processes_killed_with_group(tmp_path, stdio_fixture):
                 break
             time.sleep(0.1)
         assert child_pid is not None, "fixture did not report its descendant pid"
+        assert not _proc_gone(child_pid), "descendant should be alive before close()"
         proc.close()  # killpg must take the descendant down too
+        deadline = time.monotonic() + 5.0
         for pid in (proc.proc.pid, child_pid):
+            while not _proc_gone(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
             assert _proc_gone(pid), f"pid {pid} survived the process-group kill"
     finally:
         proc.close()

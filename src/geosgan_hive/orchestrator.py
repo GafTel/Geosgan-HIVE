@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -35,6 +35,7 @@ from .usage import UsageTracker
 
 if TYPE_CHECKING:
     from .collaboration import CollaborationEngine
+    from .memory.integration import TurnResult
 
 FINISH = "FINISH"
 
@@ -323,6 +324,8 @@ class Supervisor:
         cp = store.get(run_id)
         if cp is not None:
             gen = cp.lease_generation
+            if cp.persist_mode == PersistMode.METADATA_ONLY:
+                transcript_json = None
         if failed:
             store.mark_failed(
                 run_id, owner=owner, error=result.final_answer, counters_json=counters,
@@ -441,10 +444,16 @@ class Supervisor:
             route=route, transcript=transcript, steps=step, run_id=run_id, suspended=True,
         )
 
-    def run(self, task: str, *, run_id: str | None = None) -> OrchestratorResult:
+    def run(
+        self, task: str, *, run_id: str | None = None, selected_agent: str | None = None,
+        turn: Callable[[str, str, Callable[[list[Message]], str], str], TurnResult] | None = None,
+    ) -> OrchestratorResult:
+        if selected_agent is not None and selected_agent not in self.agents:
+            raise ValueError("selected agent is not configured")
         run_id = run_id or uuid4().hex
         owner = f"supervisor:{uuid4().hex}" if self.checkpoint_store is not None else None
         ctx, root_task_id = self._open_run(task, run_id)
+        generation = None
         try:
             if self.checkpoint_store is not None and owner is not None:
                 cp = self.checkpoint_store.create_run(
@@ -452,16 +461,47 @@ class Supervisor:
                     model=getattr(self.llm, "model", "") or "",
                     config_json=self.checkpoint_config_json or "",
                     root_task_id=root_task_id,
+                    persist_mode=PersistMode.METADATA_ONLY if turn is not None else None,
                 )
+                generation = cp.lease_generation
                 # worker-owned lease identity recorded in the execution context
                 # (from THIS worker's own create call — never adopted from SQLite)
                 if ctx is not None:
                     ctx.lease_owner = owner
                     ctx.lease_generation = cp.lease_generation
                 self._start_lease_keeper(run_id, owner)
-            result = self._run_loop(task, run_id, ctx, root_task_id, resume_owner=owner)
+            if turn is None:
+                result = self._run_loop(task, run_id, ctx, root_task_id, resume_owner=owner,
+                                        selected_agent=selected_agent)
+            else:
+                if owner is None:
+                    raise CheckpointError("conversation turns require a durable lease")
+                outcome: OrchestratorResult | None = None
+
+                def execute(messages: list[Message]) -> str:
+                    nonlocal outcome
+                    outcome = self._run_loop(
+                        task, run_id, ctx, root_task_id, resume_owner=owner,
+                        selected_agent=selected_agent, supervisor_context=messages[1:-1],
+                    )
+                    if outcome.failed:
+                        raise CheckpointError("conversation execution failed")
+                    return outcome.final_answer
+
+                saved = turn(run_id, owner, execute, self._system_message().content)
+                if saved.status != "complete" or saved.assistant_message is None or outcome is None:
+                    raise CheckpointError("conversation turn did not complete on this lease")
+                result = self._finalize(run_id, owner, outcome, ctx, outcome.transcript,
+                                        failed=False)
             result.root_task_id = root_task_id
             return result
+        except Exception:
+            if generation is not None and owner is not None:
+                self.checkpoint_store.fail_running_worker(
+                    run_id, owner=owner, lease_generation=generation,
+                    error="run failed before completing",
+                )
+            raise
         finally:
             self._stop_lease_keeper(run_id)
             self._close_run(run_id, ctx, root_task_id)
@@ -561,11 +601,19 @@ class Supervisor:
     def _run_loop(self, task: str, run_id: str, ctx: RunContext | None,
                   root_task_id: str | None, *, transcript: list[Message] | None = None,
                   route: list[str] | None = None, start_step: int = 1,
-                  resume_owner: str | None = None) -> OrchestratorResult:
+                  resume_owner: str | None = None,
+                  selected_agent: str | None = None,
+                  supervisor_context: list[Message] | None = None) -> OrchestratorResult:
         transcript = transcript if transcript is not None else [
             Message(role="user", content=task, agent="user")
         ]
         route = route if route is not None else []
+        # Keep stored context out of specialist transcripts and resumable checkpoints.
+        def finish(run, owner, result, context, history, *, failed):
+            if supervisor_context is not None:
+                return result
+            return self._finalize(run, owner, result, context, history, failed=failed)
+
         calls = 0
         for step in range(start_step, self.max_steps + 1):
             if resume_owner is not None:
@@ -587,7 +635,7 @@ class Supervisor:
             if stop is None:
                 stop = self._budget_stop(ctx, root_task_id)
             if stop is not None:
-                return self._finalize(
+                return finish(
                     run_id, resume_owner,
                     OrchestratorResult(
                         task=task, final_answer=stop, route=route, transcript=transcript,
@@ -596,18 +644,23 @@ class Supervisor:
                     ctx, transcript, failed=True,
                 )
             try:
-                raw = self.llm.complete(
-                    [self._system_message(), *transcript],
-                    temperature=self.temperature,
-                    run_id=run_id,
-                )
+                if selected_agent is None:
+                    raw = self.llm.complete(
+                        [self._system_message(), *(supervisor_context or ()), *transcript],
+                        temperature=self.temperature,
+                        run_id=run_id,
+                    )
+                else:
+                    raw = json.dumps({"next": selected_agent})
             except ProviderUnavailableError as exc:
+                if supervisor_context is not None:
+                    raise CheckpointError("conversation provider unavailable") from exc
                 return self._suspend(
                     run_id, ctx, root_task_id, task, route, transcript, step, exc,
                     owner=resume_owner,
                 )
             except GatewayError as exc:
-                return self._finalize(
+                return finish(
                     run_id, resume_owner,
                     OrchestratorResult(
                         task=task, final_answer=f"Model gateway error: {exc}", route=route,
@@ -619,7 +672,7 @@ class Supervisor:
                 # permanent billing/evidence/configuration failure (e.g. expired
                 # verification evidence, unknown billing exposure): the run must
                 # NOT stay RUNNING indefinitely — fail it, releasing the lease
-                return self._finalize(
+                return finish(
                     run_id, resume_owner,
                     OrchestratorResult(
                         task=task,
@@ -629,11 +682,12 @@ class Supervisor:
                     ),
                     ctx, transcript, failed=True,
                 )
-            calls += 1
-            transcript.append(Message(role="assistant", content=raw, agent="supervisor"))
+            if selected_agent is None:
+                calls += 1
+                transcript.append(Message(role="assistant", content=raw, agent="supervisor"))
             decision = parse_decision(raw)
             if decision is None:
-                return self._finalize(
+                return finish(
                     run_id, resume_owner,
                     OrchestratorResult(
                         task=task, final_answer=raw, route=route, transcript=transcript,
@@ -644,7 +698,7 @@ class Supervisor:
             nxt = decision["next"]
             if nxt == FINISH:
                 answer = str(decision.get("answer") or raw)
-                return self._finalize(
+                return finish(
                     run_id, resume_owner,
                     OrchestratorResult(
                         task=task, final_answer=answer, route=route, transcript=transcript,
@@ -681,7 +735,19 @@ class Supervisor:
                         content=f"Error from agent '{nxt}': {exc}",
                     )
                 )
+                if selected_agent is not None:
+                    return finish(
+                        run_id, resume_owner,
+                        OrchestratorResult(
+                            task=task, final_answer=f"Selected agent failed: {exc}",
+                            route=route, transcript=transcript, steps=step, run_id=run_id,
+                            failed=True,
+                        ),
+                        ctx, transcript, failed=True,
+                    )
                 if isinstance(exc, ProviderUnavailableError):
+                    if supervisor_context is not None:
+                        raise CheckpointError("conversation provider unavailable") from exc
                     # child hit a WAIT/HYBRID suspension signal: the child task is
                     # FAILED with an explicit diagnostic (no mid-flight checkpoint of
                     # the nested task) and the run suspends at THIS safe boundary
@@ -695,7 +761,16 @@ class Supervisor:
                 status=TaskStatus.COMPLETED, result=result.answer,
             )
             transcript.append(Message(role="assistant", content=result.answer, agent=agent.name))
-        return self._finalize(
+            if selected_agent is not None:
+                return finish(
+                    run_id, resume_owner,
+                    OrchestratorResult(
+                        task=task, final_answer=result.answer, route=route,
+                        transcript=transcript, steps=step, run_id=run_id,
+                    ),
+                    ctx, transcript, failed=False,
+                )
+        return finish(
             run_id, resume_owner,
             OrchestratorResult(
                 task=task,

@@ -90,12 +90,25 @@ pip install -e ".[api]"    # local application API (see docs/release-0.9.0.md)
 
 ## Usage
 
+An installed CLI invoked without a team configuration loads the bundled
+Ollama-only team under the existing zero-cost gate. It expects Ollama on
+`localhost:11434` with `llama3.2` already installed. GEOSGAN HIVE does not
+download models. Try `geosgan-hive --offline-demo` from any directory to
+exercise a scripted supervisor and specialist without an Ollama server.
+
+The bundled team uses a metadata-only checkpoint under the user state
+directory. Linux uses `$XDG_STATE_HOME/geosgan-hive` (default
+`~/.local/state/geosgan-hive`), Windows uses `%LOCALAPPDATA%/GEOSGAN HIVE`,
+and macOS uses `~/Library/Application Support/GEOSGAN HIVE`. Configuration
+and model overrides apply only with an explicit team YAML. Custom teams can
+use hosted providers and are the operator's responsibility.
+
 ```bash
 # Offline demo (no API key needed, scripted responses):
 python examples/demo_offline.py
 
-# Real run with the default multi-model team:
-geosgan-hive "Research the advantages of multi-model agents and write a summary"
+# Real run with the explicitly selected hosted-model example:
+geosgan-hive "Explain multi-model agents" --agents-config config/agents.yaml
 python -m geosgan_hive "Explain what an agent supervisor is" --agents-config config/agents.local.yaml
 
 # Optional: persist per-call usage/cost as JSONL
@@ -205,7 +218,7 @@ skipped by default (no credentials in CI).
 
 | Variable                       | Default                | Description                                  |
 | ------------------------------ | ---------------------- | -------------------------------------------- |
-| `HIVE_CONFIG`                  | `config/agents.yaml`   | Team YAML config path                        |
+| `HIVE_CONFIG`                  | Bundled Ollama-only team   | Team YAML config path                        |
 | `HIVE_USAGE_LOG`               | —                      | JSONL file for per-call usage records        |
 | `HIVE_DEFAULT_TIMEOUT_SECONDS` | `60`                   | Default per-call model timeout               |
 | `HIVE_RETRY_MAX_ATTEMPTS`      | `3`                    | Total attempts per model call (bounded)      |

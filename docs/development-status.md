@@ -1,0 +1,345 @@
+# GEOSGAN HIVE development status
+
+## Baseline and branch strategy
+
+The December 9 remote refresh confirmed stable main at 069c11a and persistent-memory
+M5 at c81c681. The audit observed 1,180 and 1,404 passing tests respectively. Work
+continues on `release/v0.10-memory` from M5. Later GUI and distribution work can
+stack on the memory candidate. Source snapshots and commits remain reviewable
+before any owner-authorized merge or publication.
+
+## Checkpoint 1 — installation and local defaults (5b56889)
+
+- Bundled Ollama-only profile uses the existing zero-cost gate, fixed model and
+  loopback endpoint. Ambient model and endpoint overrides require an explicitly
+  selected team configuration. The profile does not download models.
+- The CLI resolves built-in state under the platform's user-state location,
+  stores metadata-only checkpoints, and offers a scripted offline demo. CI
+  builds and installs both wheel and source distribution in separate fresh
+  environments on Linux, Windows and macOS.
+- The four existing suite jobs install the candidate conventionally and disable
+  pytest's source-path injection. A malformed MCP fixture now uses a short test
+  deadline because the SDK discards malformed frames and awaits a valid reply.
+  Production deadlines were preserved.
+- Verification commands are `ruff check .`, `python -m compileall -q src`,
+  `python -m build`, `python scripts/smoke_distributions.py dist` and
+  `python -m pytest -q -o pythonpath= -m "not integration"` after installing the
+  candidate with all extras. Seven checkout CLI regressions, both Linux clean
+  installations and all 17 installed offline demos passed. The full installed
+  test run was started against the built wheel. Follow CI for platform evidence.
+
+## Checkpoint 2 — consolidation (a8a29a5)
+
+The stacked branch `feat/memory-consolidation` implements operator-reviewed,
+opt-in consolidation, with a matching review digest required in the atomic
+write. It preserves source revision provenance, keeps summaries unverified,
+and applies the earliest source expiration. Ordinary edits now enforce
+byte quotas and source visibility. Fifty-five focused tests passed, including
+the M6 tests and existing project permission tests. See
+[persistent-memory-engine-m6.md](persistent-memory-engine-m6.md).
+
+## Checkpoint 3 — individual memory privacy (a6bfc0e)
+
+The stacked branch `feat/memory-privacy` implements bounded scoped transfer,
+operator-only atomic import with digest replay protection, and opt-in
+owner-only sensitive notes with explicit plaintext consent and expiry purge.
+It tightened pre-filtered project listing and retrieval isolation. A targeted
+M2/M3/M5/M6/M7 regression run passed 110 tests. Complete project-wide deletion,
+derived-summary privacy propagation and the public API are pending. See
+[persistent-memory-engine-m7.md](persistent-memory-engine-m7.md).
+
+## Checkpoint 4 — scoped memory and project API (1c09abb)
+
+`feat/scoped-memory-api` adds authenticated, opt-in project, conversation and
+memory routes, plus CLI startup for the loopback server. Token slot identity
+persists across credential rotations. The installed default ignores an
+ambient working-directory dotenv configuration unless explicitly configured.
+The four targeted API tests and 13 CLI/privacy tests passed locally. The
+parser-worker assertion fix from 0297d54 is included here.
+See [persistent-memory-engine-m8.md](persistent-memory-engine-m8.md).
+
+## Checkpoint 5 — local graphical workspace and resource controls (dd83d85)
+
+`feat/local-workspace` adds a charcoal-and-gold browser workspace, a loopback
+server option and lightweight/balanced/performance caps. Headless Chromium
+passed at 1280 × 900 and 390 × 844 with a scripted backend, including both
+automatic and selected-agent runs. The latest focused run passed 22 tests.
+The first cumulative M8 run exposed a same-project sharing regression in
+M7. This branch restores the existing membership-authorized project listing
+and recall behavior while keeping agent recall bound to its trusted project.
+
+## Checkpoint 6 — distribution preparation (3370ec6, ef85dfa)
+
+`feat/portable-distribution` adds a hash-bearing uv lock, an immutable
+Actions toolchain, wheel/sdist generation, optional host-specific offline
+wheelhouse staging, checksum manifests and an offline browser CI job. The
+installation guide covers user-level Windows and Linux paths, backup, upgrade
+and rollback. Platform claims remain limited to platforms actually exercised.
+The inherited package version remains 0.9.0 pending a qualified release.
+
+## Checkpoint 7 — explicit workspace disposal (68b7838, 1c269c8)
+
+`feat/workspace-disposal` adds archive-before-delete for conversations and
+empty projects, checks project memory opt-in for API writes, and permits
+explicit deletion of expired or forgotten individual memories. API actions
+are revision-bound and archive/delete controls ask for confirmation in the
+workspace. Ninety-one focused tests passed before the audit-pruning update.
+The update replaces table-wide audit pruning with a sequence cutoff using
+the same retention count.
+
+## Checkpoint 8 — run admission and failure fencing
+
+`feat/secure-run-admission` reserves queue capacity before registering
+cancellation state, leaves one in-process worker on a replayed run ID, and
+records unexpected worker failure only while the matching lease generation
+is running. A stale worker cannot overwrite cancellation or a different
+owner. Thirteen focused API and orchestrator regressions passed.
+
+## Remote write blocker
+
+GitHub denied the Git push to `release/v0.10-memory` with HTTP 403. The
+connector also returned HTTP 403 for creating that development branch.
+The environment identified an installation selection change as the recovery
+path. Local branches and commits remain available while awaiting renewed
+write access. Draft PRs and new GitHub CI runs have not been created.
+
+
+1. M7 follow-through. Verify restoration on supported hosts and design
+   derived-summary privacy propagation across retained revisions and backups.
+2. M8/M9 follow-through. Wire durable conversation turns to normal model runs
+   with trusted ownership, idempotency, cancellation and context budgets.
+   Complete security, migration and packaging evidence for v0.10.
+3. v0.11. Build the lightweight, authenticated loopback browser GUI against the
+   API. Verify accessible workflows for projects, conversations, memory,
+   approvals, documents, progress, cancellation and recovery.
+4. v1.0. Add measured resource profiles, exercise platform distribution and
+   migration/rollback, document the supported matrix and hand off candidate artifacts.
+
+## Owner decisions and constraints
+
+Enable required status checks and branch protection through an authorized admin.
+GitHub reported that main is unprotected and Dependabot alerts are disabled. The
+audit could not read code or secret scan alerts. Keep Actions token permissions
+scoped and review dependency pins and build-tool advisories. Confirm project
+license terms before final distribution because no tracked project license was
+present at the baseline. Publication, final acceptance, and any paid service
+require owner approval. Development uses no paid model calls.
+
+## Local performance evidence
+
+On the Linux Python 3.12.14 host, a synthetic run of 2,500 SQLite memory
+creates at a 500-row audit cap took 5.592 seconds before sequence-cutoff
+pruning and 4.737 seconds after. Both retained exactly 500 rows. This was
+one paired run on a shared test host and does not establish a performance SLA.
+
+## Recovery and first Security Engine checkpoint
+
+The restored checkout was clean at 2a27831. Its exact locked installed suite
+finished with 1,427 passed and 16 warnings. This checkpoint quotes every
+stored history record on a single line, including embedded newline and Unicode
+line separators. The expanded regression failed before the fix and all 22
+M5 tests passed afterward. See [the threat model](threat-model.md).
+
+The native Goal is active. The available platform controls expose neither
+official quota reset timestamps nor a verified trigger for full regeneration,
+so quota-based automatic resumption is unverified. If execution is interrupted,
+resume here after confirming quota availability, inspect the installed
+regression log, then wire normal conversation turns through the M5 binding
+and lease boundary. GitHub development writes remain blocked by the previously
+reported HTTP 403 until the connector grant changes.
+
+Follow-up to e307909 applies a strict byte ceiling to the assembled M5 context.
+Oversized required input is rejected before model dispatch. Optional history
+framing is omitted if it cannot fit, and truncation is reported. The M5 suite
+passed 23 tests. The next engineering task remains durable conversation turns
+through the existing binding and lease checks.
+
+## Conversation integration branch
+
+`feat/conversation-turns` starts from ba421c4. The expiration sweep selects
+due records before applying the batch cap, so future records cannot block
+purging due content. The new synthetic regression failed first and the
+combined M2/M7 suites passed 47 tests after the fix. The base checkout's
+installed tests passed 143 targeted memory, routing and zero-cost checks.
+Its full non-editable regression is running against the explicitly rebuilt
+package in `/workspace/hive-mission-evidence/security-ba421c4/pytest.log`.
+
+Next implement an authenticated conversation-turn submission that uses
+M5 to verify conversation ownership and the active supervisor lease.
+Persist the response under that lease before terminal completion. Verify
+cross-owner rejection, role integrity, duplicate submissions and cancellation
+without relaxing the existing zero-cost gate.
+
+At f6ac0ba the sweep also rejects non-positive and non-integer batch values.
+SQLite interprets a negative LIMIT as unlimited. The tested rejection leaves
+the due record available to a valid bounded sweep. The corrected M2/M7
+regression run again passed all 47 tests. Keep the GitHub write blocker and
+quota recovery limitation above when continuing.
+
+The Linux isolation probe and its host-specific limits are in
+[the threat model](threat-model.md). The latest runtime changes on this
+branch are f6ac0ba. Subsequent commits update documentation. The full
+installed regression for the same runtime is in
+`/workspace/hive-mission-evidence/conversation-recovery/pytest.log`.
+If interrupted, rebuild with
+`uv sync --locked --no-editable --all-extras --reinstall-package geosgan-hive`.
+The package version is unchanged across checkpoints, so check that the
+installed source reflects the selected revision before running
+`python -m pytest -q -o pythonpath= -m "not integration"` in the locked venv.
+
+The exact locked installed regression at ba421c4 completed with 1,428 passed
+and 16 warnings in 424.01 seconds. The initially attempted regression was
+stopped after detecting an older same-version install, then rerun after an
+explicit package reinstall and source comparison.
+
+The locked installed conversation-retention regression completed with 1,429
+passed and 16 warnings in 433.68 seconds. The source matched the installed
+runtime at f6ac0ba. Subsequent commits only changed documentation. The
+installed memory integration demo passed with a scripted offline executor.
+
+## Checkpoint 9 — durable conversation turns
+
+On `feat/conversation-turns`, commit 9b7832f connects an authenticated
+conversation owner to the existing supervisor and M5 lease boundary.
+Bounded prior history is passed to the supervisor. The API does not send
+it directly to specialists or enable project memory retrieval. A turn
+persists its assistant response before reporting run completion. It uses
+the existing zero-cost model gate and avoids automatic replay of interrupted
+execution. Commit 3a6ab8a adds browser submission and run navigation.
+
+A locked non-editable install matched the five modified runtime modules
+byte for byte at 9b7832f. The API, M5 and checkpoint subset passed 47 tests.
+Its regression log is at
+`/workspace/hive-mission-evidence/durable-turn-api/pytest.log`.
+The original stale-worker regression now covers takeovers before dispatch
+and during execution, validating rejection at both boundaries. Lint and
+JavaScript syntax checks passed.
+
+For recovery, first collect the installed regression and Chromium results
+from `/workspace/hive-mission-evidence/durable-turn-api/`. Reinstall the
+package before final branch qualification because the browser changes
+follow the API regression snapshot. Then review derived-summary privacy
+on source forget/delete, starting in `memory/store.py` at
+`apply_consolidation` and `transition`. Preserve existing provenance
+and test retained revisions and backups explicitly. GitHub development
+writes still require the previously reported installation grant. Official
+full-quota reset telemetry and automatic quota-based resumption remain
+unverified.
+
+The offline Chromium smoke exercises a browser turn end to end, returns
+to the conversation, and checks both the saved prompt and assistant reply.
+It passed at 1280 × 900 and 390 × 844. The scripted run measured 446 ms
+on this single host run. That latency excludes model inference.
+
+## Checkpoint 10 — retention controls and qualification
+
+Commit 0b10e65 keeps reviewed consolidation lineage and the earliest expiry
+on ordinary edits. It also clears the source pointer and free-text metadata
+on new forget operations. Both regressions failed before the fix. The
+combined M2/M6/M7 suite passed 53 tests afterward. Commit ac397bb adds a
+passing API regression that cancels a turn with its model call still running
+and confirms the late result is never published.
+
+The locked qualification environment at ac397bb matched all 86 package
+source and asset files after explicitly rebuilding the package. Its results
+and exact source commit are under
+`/workspace/hive-mission-evidence/durable-turn-api/qualification/`. The
+preceding browser checkpoint bb81a7b passed clean Linux installs from a
+wheel and an sdist with verified SHA-256 checksums. Both installs ran the
+offline CLI demo from a fresh directory and reported only Ollama with the
+zero-cost gate configured. Those artifacts retain the inherited 0.9.0
+version and are development snapshots.
+
+The qualification inventory records the installed metadata of 86 locked
+third-party packages in `qualification/licenses.tsv`. This includes MPL 2.0
+terms reported by certifi and tqdm, which need to be accounted for if
+redistributing the wheelhouse. Package metadata is inventory evidence.
+Verify actual license files and redistribution notices before distribution.
+The repository still lacks a project license. Selecting a license requires
+the rights holder's decision.
+
+Next collect both regression logs and the latest artifact checksums.
+Then implement scope-bound tracking of consolidation dependencies to
+enforce source forget/delete across live derived content and retained
+revisions. Test transitive summaries, subsequent user edits, same-project
+authorization and transactional rollback. Document separately managed backups
+and legacy data that cannot be traced reliably. No GitHub writes, remote CI,
+or published releases were recorded.
+
+## Checkpoint 11 — verified qualification and transactional turn fencing
+
+The full locked, non-editable Linux regression passed on ac397bb with 1,433
+tests and 16 warnings. The previous API-runtime snapshot passed 1,431 tests
+with 16 warnings. The ac397bb wheel and normalized sdist rebuilt byte for
+byte in a separate checkout. Both passed clean offline Linux installations,
+empty-directory CLI smoke and zero-cost capability checks. Chromium verified
+durable turns on the installed package at desktop and mobile widths. All
+17 offline examples passed using the installed package and the documented
+working directory where required. The v13-to-v15 drill upgraded a copy
+containing a synthetic run, proved the stable checkout refused the migrated
+file, and successfully restored a usable v13 copy.
+
+Commit 951b1fc adds the default conversation test using the real zero-cost
+gateway with a simulated final transport. It verified a loopback Ollama
+reservation for the exact request, including framed history, and zero reserved
+cost. Commit cbf1b6b closes a lease-takeover race between binding validation
+and the user message transaction. The synthetic race failed before the fix
+and the broad conversation/memory subset passed 83 tests after it. A new
+locked installed regression for cbf1b6b is running at
+`/workspace/hive-mission-evidence/durable-turn-api/lease-qualified/pytest.log`.
+The resource measurements are in [the workspace guide](local-workspace.md).
+
+Exact next action after collecting the ongoing regression is to turn
+`/workspace/hive-mission-evidence/durable-turn-api/qualification/derived-privacy-probe.py`
+into a failing source-forget regression. It reproduced both one- and two-hop
+derived summaries remaining visible, with two affected revisions retained.
+Use durable, scope-bound lineage generated only by reviewed consolidations.
+On forget/delete, redact affected live content and revisions transactionally
+while preserving independent revisions. Include upgrade, rollback, bound
+checks, existing data limits and backup behavior before release claims.
+
+## Checkpoint 12 — transitive source disposal
+
+`feat/consolidation-lineage` stacks on 68b6437. Runtime commit b156760
+introduces schema 16 and atomically redacts known derived content when a
+source is forgotten or deleted. Earlier independent revisions are retained.
+The v15 migration reconstructs links only from recognizable reviewed
+revisions whose scoped source digest is verifiable. Old missing lineage,
+backups and copies outside the database still need separate handling.
+
+Two failing regressions reproduced visible first- and second-order summaries
+after source disposal. The exact installed b156760 package matched all
+86 source and asset files. The focused run passed 92 tests, including
+cross-process revision conflicts, v15 migration and restored-backup format,
+transitive propagation, revision pruning and cross-scope corruption rollback.
+A synthetic 1,000-summary chain redacted in 417.9 ms and retained all 1,000
+independent revisions on this Linux host. The full regression of the earlier
+lease runtime cbf1b6b passed 1,435 tests with 16 warnings.
+
+Evidence for b156760 is in `/workspace/hive-mission-evidence/lineage/`.
+The full regression log is `pytest.log`. Development wheel and sdist SHA-256
+sums are under `artifacts/`. These are unsigned snapshots with the inherited
+0.9.0 version. The GitHub installation was rechecked and remains missing
+this repository. Nothing has been pushed or published.
+
+To resume, verify the full b156760 regression, browser and install logs.
+Then continue the scoped workspace attachment workflow. Reuse API
+authentication, body limits and conversation ownership. Require bounded local
+storage, download authorization and explicit attachment use. Start with
+cross-owner and malformed-upload regressions. Use the existing parser and
+tool authorization for later extraction, with uploaded bytes treated as
+untrusted data. Do not bind arbitrary client artifact references to tools or
+other users' data. Continue platform verification when the required
+environment is accessible.
+
+The schema 16 wheel and normalized sdist matched byte for byte in a second
+checkout. Both passed offline clean installation and empty-directory CLI
+checks. Chromium passed at both viewport sizes and all 17 scripted examples
+passed. The rollback drill used the actual installed ac397bb runtime to
+create a reviewed summary, then migrated and redacted it with b156760.
+The older runtime refused the migrated database and recovered the original
+summary from the pre-migration backup. Evidence is in `lineage/rollback.log`
+and `lineage/demos/summary.log`.
+
+The complete offline regression on the locked installed b156760 package finished
+with 1440 passed, 16 warnings in 435.31s (0:07:15) Subsequent commits update documentation.

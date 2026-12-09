@@ -1,0 +1,70 @@
+# Local graphical workspace
+
+Install the API extra and configure distinct random local tokens as described
+in [the scoped memory API guide](persistent-memory-engine-m8.md). Launch with
+`geosgan-hive --serve --gui --enable-memory`. Open the printed/configured
+loopback address `http://127.0.0.1:8377/` and unlock with your local token.
+The browser workspace keeps tokens in page memory. Locking or reloading
+clears them. The server requires API authentication for user data and validates
+Host and Origin. Static assets are bundled and use no CDN.
+
+The workspace supports automatic or named-agent tasks, run status, cancellation,
+recorded events, registered artifact downloads, approvals, projects, durable
+conversation turns, conversation notes, memory creation/export/forgetting, and
+read-only model and usage status. **Run turn** starts a supervisor run and links
+it to the selected conversation. **Add note** only saves the message. File
+uploads, browser-side model/provider editing, and pause/resume are pending.
+
+| Profile | Concurrent runs | Outstanding run cap | Parallel agents | Output tokens per call cap | Task character cap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lightweight | 1 | 4 | 1 | 384 | 8,000 |
+| Balanced | 2 | 8 | 2 | 768 | 14,000 |
+| Performance | 4 | 16 | 4 | 1,536 | 20,000 |
+
+Bundled local startup defaults to lightweight. `--profile balanced` and
+`--profile performance` select the other profiles. Tighter team output limits
+still apply. Custom YAML also retains tighter team concurrency. Profile
+selection affects application-side caps and does not change model weights,
+hardware acceleration, package dependencies or zero-cost authorization.
+GEOSGAN HIVE does not fetch models.
+
+The operator resource view reports on-demand application process CPU time and
+database size, plus resident memory where Linux `/proc` is available. Tests
+on this Linux host measured 0.026 seconds for fixture loopback server startup,
+64,716,800 resident bytes, 378,856 database and sidecar bytes, and 0.004 CPU
+seconds over two idle seconds. An automatic scripted browser run completed
+in 369 ms. These are measurements from a scripted fixture. They exclude
+Ollama loading and real inference and establish no minimum hardware claims.
+
+For a reproducible browser walkthrough, install the dev/API extras and have
+Playwright and Chromium available. Set `HIVE_CHROMIUM` to an existing
+Chromium executable and run `python scripts/smoke_gui.py`. The smoke starts
+an ephemeral loopback server and blocks off-origin requests in Chromium.
+
+The archive/delete controls require an explicit confirmation. Empty archived
+projects and archived conversations can be deleted through their scoped API
+actions. Archive remains a separate state change. See [the disposal notes](persistent-memory-engine-m7.md)
+for the retained copies and the revision rules.
+
+## Scripted profile measurements
+
+These are single observations per profile on the shared Linux x86-64 host
+running Python 3.12.14. A fresh process used four concurrent in-process API
+submissions and a scripted 200 ms model response for each run. Each fixture
+used the same profile caps as CLI startup. Python imports and browser memory
+were outside the measured startup interval.
+
+| Profile | API fixture readiness | Idle RSS | Peak process RSS | Four-run batch | Peak concurrent model calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lightweight | 114 ms | 59.7 MiB | 60.1 MiB | 835 ms | 1 |
+| Balanced | 101 ms | 59.7 MiB | 60.3 MiB | 439 ms | 2 |
+| Performance | 118 ms | 59.7 MiB | 60.3 MiB | 235 ms | 4 |
+
+Cancellation became visible in 6–8 ms. The already-running simulated model
+worker exited around 197–203 ms after cancellation. Idle sampling recorded
+0–0.001 CPU seconds over two seconds. The database and its sidecar files used
+609,576 bytes after the batch and cancellation. The clean core installation
+with dependencies occupied about 305 MiB under `du -sh` on this host. A
+headless Chromium desktop run with a different scripted model took 409 ms.
+Local model loading, real inference, battery use and Windows/Fedora
+performance still need hardware-specific measurements.

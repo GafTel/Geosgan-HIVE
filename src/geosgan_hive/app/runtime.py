@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..agent_config import HiveConfig
 from ..approvals import ApprovalManager
@@ -30,6 +30,11 @@ from ..tool_factory import build_tool_gateway
 from ..usage import UsageTracker
 from .config import ApiServerConfig
 from .security import Authenticator, RateLimiter, token_digest
+
+if TYPE_CHECKING:
+    from ..memory.integration import TurnResult
+    from ..messages import Message
+
 
 
 #: canonical digest of an idempotent submission payload (identity is bound by
@@ -54,6 +59,7 @@ class ApiRuntime:
     sandbox: Any = None
     #: offline-test hook: agent name -> scripted LLM (FakeLLM). None in prod.
     llm_factory: Callable[[str], Any] | None = None
+    run_gateway_factory: Callable[[], Any] | None = None
     authenticator: Authenticator | None = None
     rate_limiter: RateLimiter | None = None
     _executor: ThreadPoolExecutor | None = None
@@ -107,44 +113,62 @@ class ApiRuntime:
     # ---- idempotent submission -------------------------------------------------
 
     def claim_submission(self, auth, idem_key: str, body: bytes,
-                         run_id: str) -> tuple[str, str | None]:
+                         run_id: str, *, conversation: bool = False) -> tuple[str, str | None]:
         """Returns ("created"|"replay"|"conflict", run_id). Durable across
         restarts via the meta table (schema v13); concurrent duplicates are
         atomic under the store lock. The caller generates run_id first; on
         "replay" the ORIGINAL run_id is returned and the new one is discarded."""
-        return self.store.idem_claim(identity=auth.raw_digest, key=idem_key,
+        identity = f"{auth.raw_digest}:turn" if conversation else auth.raw_digest
+        return self.store.idem_claim(identity=identity, key=idem_key,
                                      digest=submission_digest(body), run_id=run_id)
 
     # ---- execution ---------------------------------------------------------------
 
     def submit_run(self, *, run_id: str, task: str, agent: str | None,
-                   auth) -> None:
+                   auth, conversation_turn: Callable[
+                       [str, str, Callable[[list[Message]], str], str, threading.Event],
+                         TurnResult
+                   ] | None = None) -> None:
         """Record ownership (durable meta) and enqueue execution. The run row
         itself is created by the orchestrator (supervisor.run) inside the
         worker — the idempotency claim + ownership record are already durable
         before that, so a crash between claim and execution never duplicates."""
-        self.set_owner(run_id, auth)
         ev = threading.Event()
-        with self._runs_lock:
-            self._cancel_events[run_id] = ev
-        if not self._pending.acquire(blocking=False):
-            raise RuntimeError("run queue full — try later")
 
         def work():
             try:
-                self._execute_run(run_id, task, agent, ev)
+                if conversation_turn is None:
+                    self._execute_run(run_id, task, agent, ev)
+                else:
+                    self._execute_run(run_id, task, agent, ev, conversation_turn)
             finally:
-                self._pending.release()
                 with self._runs_lock:
                     self._active.pop(run_id, None)
                     self._cancel_events.pop(run_id, None)
+                    self._pending.release()
 
         with self._runs_lock:
-            fut = self._executor.submit(work)
-            self._active[run_id] = fut
+            if run_id in self._active or (
+                conversation_turn is not None and self.store.get(run_id) is not None
+            ):
+                return
+            if not self._pending.acquire(blocking=False):
+                raise RuntimeError("run queue full — try later")
+            try:
+                self.set_owner(run_id, auth)
+                self._cancel_events[run_id] = ev
+                self._active[run_id] = self._executor.submit(work)
+            except BaseException:
+                self._cancel_events.pop(run_id, None)
+                self._pending.release()
+                raise
 
     def _execute_run(self, run_id: str, task: str, agent: str | None,
-                     cancel_ev: threading.Event) -> None:
+                     cancel_ev: threading.Event, conversation_turn: Callable[
+                         [str, str, Callable[[list[Message]], str], str, threading.Event],
+                         TurnResult
+                     ] | None = None) -> None:
+        from ..cloud_profiles import LocalOllamaAdapter
         from ..factory import build_team
 
         # M7-B: queued-run cancellation — a cancel that arrived before the run
@@ -160,30 +184,31 @@ class ApiRuntime:
                 pass
             return
         try:
+            gateway = self.run_gateway_factory() if self.run_gateway_factory else self.llm_gateway
             supervisor, agents = build_team(
-                self.hive_config, self.llm_gateway, self.tracker,
-                checkpoint_store=self.store)
+                self.hive_config, gateway, self.tracker, checkpoint_store=self.store,
+                cloud_adapter=LocalOllamaAdapter() if self.hive_config.cloud is not None else None,
+            )
             if self.llm_factory is not None:  # offline test/demo hook
                 supervisor.llm = self.llm_factory("supervisor")
                 for name, a in agents.items():
                     a.llm = self.llm_factory(name)
-            supervisor.run(task, run_id=run_id)
+            selected_agent = agent if agent != self.hive_config.supervisor.name else None
+            if conversation_turn is None:
+                supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
+            else:
+                supervisor.run(
+                    task, run_id=run_id,
+                    turn=lambda rid, lease, execute, prompt: conversation_turn(
+                        rid, lease, execute, prompt, cancel_ev),
+                )
         except sqlite3.IntegrityError:
             # M7-A1: run row already exists -> another runtime instance/process
             # owns this execution (atomic create_run fencing). Never touch its
             # state, never replay.
             return
-        except Exception as exc:  # belt-and-braces: mark failed, never leak internals
-            try:
-                row = self.store.get(run_id)
-                if row is not None and row.state == "running":
-                    self.store._conn.execute(
-                        "UPDATE runs SET state='failed', error=?, updated_at=? "
-                        "WHERE run_id=?", ("run failed (details in server log)",
-                                          self.store.now_iso(), run_id))
-                    self.store._conn.commit()
-            except Exception:
-                pass
+        except Exception as exc:
+            # The orchestrator owns the exact lease token needed to mark failure.
             print(f"[hive-api] run {run_id} failed: {type(exc).__name__}", flush=True)
 
     def request_cancel(self, run_id: str) -> bool:
@@ -191,7 +216,8 @@ class ApiRuntime:
         by the worker before creation/execution) and immediate for running
         ones (store CANCELLED + in-flight event). Never restarts or duplicates."""
         self.store.meta_put(f"cancelreq:{run_id}", "1")
-        ev = self._cancel_events.get(run_id)
+        with self._runs_lock:
+            ev = self._cancel_events.get(run_id)
         if ev is not None:
             ev.set()
         try:
@@ -215,6 +241,40 @@ class ApiRuntime:
     def release_stream(self, token: str) -> None:
         with self._streams_lock:
             self._streams.discard(token)
+
+    def resource_snapshot(self) -> dict[str, int | float | str | None]:
+        """On-demand process counters. No sampler runs in the background."""
+        import time
+        from pathlib import Path
+
+        with self._runs_lock:
+            pending = sum(not work.running() and not work.done() for work in self._active.values())
+            running = sum(work.running() for work in self._active.values())
+        with self._streams_lock:
+            streams = len(self._streams)
+        db_bytes = 0
+        if self.store.path != ":memory:":
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    db_bytes += Path(f"{self.store.path}{suffix}").stat().st_size
+                except OSError:
+                    continue
+        rss = None
+        try:
+            with Path("/proc/self/status").open(encoding="utf-8") as status:
+                for line in status:
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1]) * 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+        return {
+            "profile": self.server_config.resource_profile,
+            "running": running, "pending": pending, "streams": streams,
+            "max_concurrent_runs": self.server_config.max_concurrent_runs,
+            "storage_bytes": db_bytes, "application_rss_bytes": rss,
+            "application_cpu_seconds": round(time.process_time(), 3),
+        }
 
     def shutdown(self) -> None:
         if self._executor is not None:

@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -383,8 +384,8 @@ def test_worker_syspath_has_no_cwd_or_jobdir(tmp_path):
     cwd = r.response["cwd"]
     assert "" not in sp and "." not in sp
     assert all(not p.startswith(cwd) for p in sp if p), sp
-    # the package src dir is the only repo path; site dirs are appended after
-    assert sp[0].endswith("src")
+    # The trusted import root can be a checkout or an installed distribution.
+    assert Path(sp[0]).resolve() == Path(_parser_worker.__file__).resolve().parent.parent
 
 
 @posix_only

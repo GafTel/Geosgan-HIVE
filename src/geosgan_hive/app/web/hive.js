@@ -1,0 +1,404 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const ui = { token: "", generation: 0, view: "runs", run: null, timer: null,
+  conversation: null, pendingTurn: null, cursor: 0, capabilities: null };
+const liveStates = new Set(["queued", "running"]);
+
+function announce(message = "") { byId("status").textContent = message; }
+
+function element(tag, value) {
+  const node = document.createElement(tag);
+  node.textContent = value ?? "";
+  return node;
+}
+
+function action(label, callback, quiet = true) {
+  const button = element("button", label);
+  button.type = "button";
+  if (quiet) button.className = "quiet";
+  button.addEventListener("click", () => work(button, callback));
+  return button;
+}
+
+function row(title, ...children) {
+  const item = element("li");
+  item.append(element("strong", title), ...children);
+  return item;
+}
+
+function list(id, items, fallback) {
+  byId(id).replaceChildren(...(items.length ? items : [element("li", fallback)]));
+}
+
+async function request(path, { method = "GET", data, blob = false } = {}) {
+  const generation = ui.generation;
+  const response = await fetch(path, {
+    method,
+    headers: {
+      "Authorization": `Bearer ${ui.token}`,
+      ...(data === undefined ? {} : { "Content-Type": "application/json" })
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error"
+  });
+  if (generation !== ui.generation) throw new DOMException("Session changed", "AbortError");
+  if (response.status === 401) {
+    lock();
+    throw new Error("The token was refused. Unlock with a valid local token.");
+  }
+  if (!response.ok) {
+    if (response.status === 403) throw new Error("Your token cannot perform this action.");
+    if (response.status === 404) throw new Error("This item is unavailable.");
+    if (response.status === 409) throw new Error("The item changed or cannot be updated.");
+    throw new Error(`The local API returned ${response.status}.`);
+  }
+  return blob ? response.blob() : response.json();
+}
+
+async function work(button, callback) {
+  if (button) button.disabled = true;
+  try {
+    announce();
+    await callback();
+  } catch (error) {
+    if (error.name !== "AbortError") announce(error.message || "The local request failed.");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function lock() {
+  clearTimeout(ui.timer);
+  ui.token = "";
+  ui.generation += 1;
+  ui.run = null;
+  ui.conversation = null;
+  ui.pendingTurn = null;
+  ui.capabilities = null;
+  for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
+    "conversation-list", "conversation-history", "memory-list", "approval-list", "agent-list"]) {
+    byId(id).replaceChildren();
+  }
+  byId("run-detail").textContent = "Select a run.";
+  byId("usage").textContent = "";
+  byId("resources").replaceChildren();
+  for (const id of ["conversation-project", "memory-project", "run-agent"]) {
+    byId(id).replaceChildren();
+  }
+  byId("append-message").hidden = true;
+  byId("more-history").hidden = true;
+  document.querySelectorAll("form").forEach((form) => form.reset());
+  byId("workspace").hidden = true;
+  byId("lock").hidden = true;
+  byId("unlock").hidden = false;
+  byId("policy").textContent = "Local workspace";
+  announce();
+  byId("token").focus();
+}
+
+async function selectView(view) {
+  ui.view = view;
+  clearTimeout(ui.timer);
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    const active = button.dataset.view === view;
+    byId(button.dataset.view).hidden = !active;
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  if (view === "runs") {
+    await refreshRuns();
+    if (ui.run) await inspectRun(ui.run);
+  } else if (view === "projects") await refreshProjects();
+  else if (view === "conversations") {
+    await refreshProjects();
+    await refreshConversations();
+    if (ui.conversation) await loadHistory(ui.conversation, false);
+  } else if (view === "memories") {
+    await refreshProjects();
+    await refreshMemory();
+  } else if (view === "approvals") await refreshApprovals();
+  else if (view === "settings") await refreshSettings();
+}
+
+async function refreshRuns() {
+  const data = await request("/v1/runs");
+  list("run-list", data.runs.map((run) => {
+    const button = action((run.task ?? run.run_id).slice(0, 100), () => inspectRun(run.run_id));
+    const item = row(run.state);
+    const summary = element("p");
+    summary.append(button);
+    item.append(summary);
+    return item;
+  }), "No runs yet.");
+}
+
+async function inspectRun(runId) {
+  clearTimeout(ui.timer);
+  ui.run = runId;
+  const id = encodeURIComponent(runId);
+  const run = await request(`/v1/runs/${id}`);
+  if (ui.run !== runId || ui.view !== "runs") return;
+  const detail = byId("run-detail");
+  detail.replaceChildren(
+    element("strong", run.state),
+    element("p", run.task || run.run_id),
+    element("pre", run.result ?? run.error ?? ""),
+  );
+  if (liveStates.has(run.state)) {
+    detail.append(action("Cancel run", async () => {
+      await request(`/v1/runs/${id}/cancel`, { method: "POST" });
+      await inspectRun(runId);
+    }));
+    ui.timer = setTimeout(() => work(null, () => inspectRun(runId)), 2300);
+  } else {
+    const results = await Promise.all([
+      request(`/v1/runs/${id}/events?limit=20`),
+      request(`/v1/sources?run_id=${id}`)
+    ]);
+    if (ui.run !== runId || ui.view !== "runs") return;
+    list("run-events", results[0].events.map((event) => row(event.type)), "No recorded events.");
+    list("run-artifacts", results[1].sources.map((source) => {
+      const item = row(source.source_type, element("p", source.locator));
+      if (source.locator?.startsWith("workspace://") && !source.expired) {
+        item.append(action("Download", () => download(
+          `/v1/sources/${encodeURIComponent(source.source_id)}/download`, "hive-artifact"
+        )));
+      }
+      return item;
+    }), "No registered artifacts.");
+  }
+}
+
+async function download(path, filename, data) {
+  const blob = await request(path, { method: data ? "POST" : "GET", data, blob: true });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function manageArchived(kind, record, id, refresh) {
+  const operation = record.status === "archived" ? "delete" : "archive";
+  const label = operation === "delete" ? "Delete" : "Archive";
+  return action(label, async () => {
+    if (!window.confirm(`${label} "${record.title}"?`)) return;
+    await request(`/v1/${kind}/${encodeURIComponent(id)}/disposal`, {
+      method: "POST", data: { action: operation, revision: record.revision }
+    });
+    await refresh();
+  });
+}
+
+async function refreshProjects() {
+  const projects = await request("/v1/projects?include_archived=true");
+  list("project-list", projects.map((project) => row(project.title,
+    element("p", project.description || project.status),
+    manageArchived("projects", project, project.project_id, refreshProjects))), "No projects yet.");
+  for (const id of ["conversation-project", "memory-project"]) {
+    const select = byId(id);
+    const previous = select.value;
+    select.replaceChildren(new Option("Personal", ""),
+      ...projects.filter((project) => project.status !== "archived")
+        .map((project) => new Option(project.title, project.project_id)));
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+  }
+}
+
+async function refreshConversations() {
+  const conversations = await request("/v1/conversations?include_archived=true");
+  list("conversation-list", conversations.map((item) => {
+    const entry = element("li");
+    entry.append(action(item.title, () => loadHistory(item.conversation_id, false)),
+      manageArchived("conversations", item, item.conversation_id, refreshConversations));
+    return entry;
+  }), "No conversations yet.");
+}
+
+async function loadHistory(conversationId, next) {
+  if (!next) {
+    if (ui.conversation !== conversationId) byId("note").value = "";
+    ui.conversation = conversationId;
+    ui.cursor = 0;
+    byId("conversation-history").replaceChildren();
+    byId("append-message").hidden = true;
+  }
+  const id = encodeURIComponent(conversationId);
+  const history = await request(`/v1/conversations/${id}/messages?after_seq=${ui.cursor}`);
+  if (ui.conversation !== conversationId) return;
+  byId("conversation-history").append(...history.messages.map((message) =>
+    row(message.role, element("pre", message.content))));
+  ui.cursor = history.next_after_seq;
+  byId("more-history").hidden = !history.has_more;
+  byId("append-message").hidden = ui.capabilities.operator;
+}
+
+async function refreshMemory() {
+  const project = byId("memory-project").value;
+  const memories = await request("/v1/memories" +
+    (project ? `?project_id=${encodeURIComponent(project)}` : ""));
+  list("memory-list", memories.map((memory) => {
+    const id = encodeURIComponent(memory.memory_id);
+    const item = row(memory.memory_type, element("pre", memory.content));
+    const controls = element("div");
+    controls.className = "actions";
+    controls.append(
+      action("Export", () => download("/v1/memories/export", "hive-memory.json", {
+        ids: [memory.memory_id]
+      })),
+      action("Forget", async () => {
+        if (!window.confirm(
+          "Remove this memory, its live revision history, and affected content in dependent summaries?"
+        )) return;
+        await request(`/v1/memories/${id}/transition`, {
+          method: "POST", data: { revision: memory.revision, target: "forget" }
+        });
+        await refreshMemory();
+      })
+    );
+    item.append(controls);
+    return item;
+  }), "No memories in this scope.");
+}
+
+async function refreshApprovals() {
+  if (!ui.capabilities.operator && !ui.run) {
+    list("approval-list", [], "Select a run to see its approvals.");
+    return;
+  }
+  const suffix = ui.capabilities.operator ? "" : `?run_id=${encodeURIComponent(ui.run)}`;
+  const result = await request("/v1/approvals" + suffix);
+  list("approval-list", result.approvals.map((approval) => {
+    const item = row(`${approval.tool} · ${approval.status}`,
+      element("p", approval.operation ?? ""), element("pre", approval.preview ?? ""),
+      element("p", approval.args_sha256 ? `Arguments SHA-256: ${approval.args_sha256}` : ""));
+    if (ui.capabilities.operator && approval.status === "pending") {
+      const controls = element("div");
+      controls.className = "actions";
+      for (const decision of ["approve", "deny"]) {
+        controls.append(action(decision === "approve" ? "Approve" : "Deny", async () => {
+          await request(`/v1/approvals/${encodeURIComponent(approval.approval_id)}/decision`, {
+            method: "POST", data: { decision }
+          });
+          await refreshApprovals();
+        }));
+      }
+      item.append(controls);
+    }
+    return item;
+  }), "No approval requests.");
+}
+
+async function refreshSettings() {
+  const { supervisor, agents, operator, resource_profile: profile } = ui.capabilities;
+  list("agent-list", [supervisor, ...agents].map((agent) =>
+    row(agent.name, element("p", agent.model))), "No agents configured.");
+  const suffix = operator ? "" : (ui.run ? `?run_id=${encodeURIComponent(ui.run)}` : null);
+  const usage = suffix === null ? null : await request("/v1/usage" + suffix);
+  const resources = operator ? await request("/v1/resources") : null;
+  const mib = (bytes) => bytes === null ? "Unavailable on this host" :
+    `${(bytes / 1048576).toFixed(2)} MiB`;
+  byId("resources").replaceChildren(...(resources ? [
+    element("dt", "Active runs"), element("dd", resources.running),
+    element("dt", "Queued runs"), element("dd", resources.pending),
+    element("dt", "Database and sidecar files"), element("dd", mib(resources.storage_bytes)),
+    element("dt", "Application resident memory"), element("dd", mib(resources.application_rss_bytes)),
+    element("dt", "Application CPU time"), element("dd", `${resources.application_cpu_seconds} s`)
+  ] : [element("dd", "Operator access required.")]));
+  byId("usage").textContent = `Resource profile: ${profile}\n` +
+    (usage ? JSON.stringify(usage.run ?? usage.usage_by_agent, null, 2) :
+      "Select a run to see its usage.");
+}
+
+function onForm(id, callback) {
+  byId(id).addEventListener("submit", (event) => {
+    event.preventDefault();
+    const submitter = event.submitter;
+    work(submitter, () => callback(submitter));
+  });
+}
+
+onForm("login", async () => {
+  ui.token = byId("token").value.trim();
+  byId("token").value = "";
+  ui.generation += 1;
+  ui.capabilities = await request("/v1/capabilities");
+  byId("unlock").hidden = true;
+  byId("workspace").hidden = false;
+  byId("lock").hidden = false;
+  byId("policy").textContent = ui.capabilities.zero_cost ? "Zero-cost gate active" : "Custom model policy";
+  for (const view of ["projects", "conversations", "memories"]) {
+    document.querySelector(`[data-view="${view}"]`).hidden = !ui.capabilities.memory_enabled;
+  }
+  byId("run-agent").replaceChildren(new Option("Automatic collaboration", ""),
+    ...ui.capabilities.agents.map((agent) => new Option(agent.name, agent.name)));
+  await selectView("runs");
+  byId("task").focus();
+});
+onForm("submit-run", async () => {
+  const accepted = await request("/v1/runs", { method: "POST", data: {
+    task: byId("task").value, agent: byId("run-agent").value || null,
+    idempotency_key: crypto.randomUUID()
+  } });
+  byId("task").value = "";
+  await refreshRuns();
+  await inspectRun(accepted.run_id);
+});
+onForm("create-project", async () => {
+  await request("/v1/projects", { method: "POST", data: {
+    title: byId("project-title").value, description: byId("project-description").value,
+    settings: { memory_enabled: byId("project-memory").checked }
+  } });
+  byId("create-project").reset();
+  await refreshProjects();
+});
+onForm("create-conversation", async () => {
+  const item = await request("/v1/conversations", { method: "POST", data: {
+    title: byId("conversation-name").value, project_id: byId("conversation-project").value || null
+  } });
+  byId("create-conversation").reset();
+  await refreshConversations();
+  await loadHistory(item.conversation_id, false);
+});
+onForm("append-message", async (submitter) => {
+  const conversation = ui.conversation;
+  const id = encodeURIComponent(conversation);
+  const content = byId("note").value;
+  const runTurn = submitter?.id === "run-conversation";
+  let key = crypto.randomUUID();
+  if (runTurn) {
+    const pending = ui.pendingTurn;
+    if (pending?.conversation === conversation && pending.content === content) key = pending.key;
+    ui.pendingTurn = { conversation, content, key };
+  }
+  const accepted = await request(`/v1/conversations/${id}/${runTurn ? "turns" : "messages"}`, {
+    method: "POST", data: { message: { content }, idempotency_key: key }
+  });
+  if (runTurn && ui.pendingTurn?.key === key) ui.pendingTurn = null;
+  if (ui.conversation !== conversation || ui.view !== "conversations") return;
+  if (byId("note").value === content) byId("note").value = "";
+  if (runTurn) {
+    ui.run = accepted.run_id;
+    await selectView("runs");
+  } else {
+    await loadHistory(conversation, true);
+  }
+});
+onForm("create-memory", async () => {
+  await request("/v1/memories", { method: "POST", data: {
+    memory_type: "semantic", content: byId("memory-content").value,
+    project_id: byId("memory-project").value || null
+  } });
+  byId("memory-content").value = "";
+  await refreshMemory();
+});
+byId("lock").addEventListener("click", lock);
+byId("more-history").addEventListener("click", () => work(null,
+  () => loadHistory(ui.conversation, true)));
+byId("memory-project").addEventListener("change", () => work(null, refreshMemory));
+document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click",
+  () => work(button, () => selectView(button.dataset.view))));

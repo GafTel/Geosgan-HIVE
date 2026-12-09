@@ -42,12 +42,13 @@ class AuthContext:
     """Authenticated principal for one request. `role` is 'operator' or
     'client'; `identity` is the persisted-safe token digest prefix."""
 
-    __slots__ = ("role", "identity", "raw_digest")
+    __slots__ = ("role", "identity", "raw_digest", "principal_name")
 
-    def __init__(self, role: str, raw_digest: str) -> None:
+    def __init__(self, role: str, raw_digest: str, slot: str) -> None:
         self.role = role
         self.raw_digest = raw_digest
         self.identity = raw_digest[:16]
+        self.principal_name = token_digest(f"geosgan-hive-principal-v1:{slot}")
 
     @property
     def is_operator(self) -> bool:
@@ -64,7 +65,9 @@ class Authenticator:
         for key, tok in tokens.items():
             role = "operator" if key == "operator" else "client"
             d = token_digest(tok)
-            self._by_digest[d] = AuthContext(role, d)
+            if d in self._by_digest:
+                raise ValueError("API token slots must have distinct credentials")
+            self._by_digest[d] = AuthContext(role, d, key)
 
     def authenticate(self, authorization: str | None) -> AuthContext | None:
         if not authorization:
@@ -72,7 +75,7 @@ class Authenticator:
         parts = authorization.split(" ", 1)
         if len(parts) != 2 or parts[0].lower() != "bearer":
             return None
-        # constant-time compare on digests
+        # Look up the SHA-256 digest; raw credentials never index the mapping.
         d = token_digest(parts[1].strip())
         ctx = self._by_digest.get(d)
         if ctx is None:

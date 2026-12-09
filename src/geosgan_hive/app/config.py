@@ -63,6 +63,13 @@ class ApiServerConfig(BaseModel):
     #: CORS/Origin allowlist (explicit origins only; never wildcard with
     #: credentials). Empty = no cross-origin requests allowed at all.
     allowed_origins: tuple[str, ...] = Field(default=())
+    gui_enabled: bool = False
+    resource_profile: str = "custom"
+    max_task_chars: int = Field(default=20_000, ge=1, le=20_000)
+    memory_enabled: bool = False
+    memory_consolidation_enabled: bool = False
+    sensitive_notes_enabled: bool = False
+
     #: public interactive docs (Swagger/ReDoc/OpenAPI) — DISABLED by default
     allow_docs: bool = False
 

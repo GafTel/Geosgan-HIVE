@@ -1,0 +1,65 @@
+"""Run the browser smoke against a local API with scripted model responses."""
+
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import uvicorn
+
+from geosgan_hive.app import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> None:
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_app_api import CL_TOK, make_runtime
+
+    with (tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch,
+          socket.socket() as sock):
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        rt = make_runtime(Path(tmp), patch, with_llm=True, server_over={
+            "port": port, "gui_enabled": True, "memory_enabled": True,
+            "allowed_origins": (origin,), "resource_profile": "lightweight",
+        })
+        server = uvicorn.Server(uvicorn.Config(
+            create_app(rt), host="127.0.0.1", port=port, log_level="warning",
+            proxy_headers=False,
+        ))
+        worker = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
+        started = time.monotonic()
+        worker.start()
+        try:
+            while not server.started and time.monotonic() - started < 5:
+                time.sleep(.025)
+            if not server.started:
+                raise RuntimeError("The loopback fixture failed to start")
+            print(f"Loopback server start: {time.monotonic() - started:.3f} s", flush=True)
+            idle_start = rt.resource_snapshot()
+            time.sleep(2)
+            idle_end = rt.resource_snapshot()
+            cpu_delta = idle_end["application_cpu_seconds"] - idle_start["application_cpu_seconds"]
+            print(f"Idle over 2 s: {cpu_delta:.3f} CPU s; "
+                  f"{idle_end['application_rss_bytes']} resident bytes; "
+                  f"{idle_end['storage_bytes']} database and sidecar bytes.", flush=True)
+            subprocess.run(
+                ["node", str(ROOT / "scripts" / "smoke_gui.mjs")], cwd=ROOT, timeout=40,
+                env={**os.environ, "HIVE_GUI_URL": origin, "HIVE_GUI_CLIENT_TOKEN": CL_TOK},
+                check=True,
+            )
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            rt.store.close()
+
+
+if __name__ == "__main__":
+    main()
