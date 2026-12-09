@@ -49,7 +49,7 @@ from ..checkpoints import SCHEMA_VERSION, CheckpointStore
 from ..tool_gateway import _SECRET_PATTERNS  # reuse the existing secret shapes
 from .audit import MemoryAuditOutcome, build_audit_event
 from .consent import SensitiveNoteRequest
-from .consolidation import ConsolidationRequest
+from .consolidation import ConsolidationRequest, record_consolidation_edges
 from .context import MemoryActorContext
 from .contracts import (
     MAX_CONTENT_BYTES,
@@ -1042,8 +1042,55 @@ class MemoryStore:
             )
             fields = prepare_update(fields, expected_revision=target.revision,
                                     updated_at=self._now_iso())
-            return self._persist_edit(conn, ctx, target, fields, MemoryPermission.CONSOLIDATE,
-                                      request.disposition)
+            consolidated = self._persist_edit(
+                conn, ctx, target, fields, MemoryPermission.CONSOLIDATE, request.disposition,
+            )
+            record_consolidation_edges(
+                conn, request.sources, consolidated.memory_id, consolidated.revision,
+            )
+            return consolidated
+
+    def _redact_derived_summaries(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext,
+        source: TrustedMemoryRecord, operation: MemoryPermission,
+    ) -> None:
+        """Remove affected revisions in the source disposal transaction.
+
+        Later revisions of a dependent record are conservatively affected
+        because an edit may have preserved text from the source. Earlier
+        independent revisions remain intact.
+        """
+        affected = conn.execute(
+            "WITH RECURSIVE affected(id, revision) AS ("
+            "  VALUES (?, 1) UNION "
+            "  SELECT e.target_id, e.target_revision FROM memory_consolidation_edges e "
+            "  JOIN affected a ON e.source_id=a.id AND e.source_revision >= a.revision"
+            ") SELECT id, MIN(revision) AS first_revision FROM affected "
+            "WHERE id <> ? GROUP BY id",
+            (source.memory_id, source.memory_id),
+        ).fetchall()
+        for row in affected:
+            derived = self._load_record(conn, row["id"])
+            if (derived.owner, derived.project_id) != (source.owner, source.project_id):
+                raise MemoryCorruptionError("consolidation dependency crosses a memory scope")
+            if row["first_revision"] > derived.revision:
+                raise MemoryCorruptionError("consolidation dependency references a future revision")
+            fields = derived.model_dump(mode="json")
+            fields.update(content=None, source_ref=None, provenance_json="{}", retrievable=False)
+            if derived.state is LifecycleState.ACTIVE:
+                fields["state"] = LifecycleState.ARCHIVED.value
+            new = prepare_update(fields, expected_revision=derived.revision,
+                                 updated_at=self._now_iso())
+            self._write_record(conn, new)
+            self._fts_delete(conn, derived.memory_id)
+            conn.execute("DELETE FROM memory_revisions WHERE memory_id=? AND revision >= ?",
+                         (derived.memory_id, row["first_revision"]))
+            self._apply_quota_delta(
+                conn, owner=derived.owner, project_id=derived.project_id,
+                content_bytes=-len((derived.content or "").encode("utf-8")), records=0,
+            )
+            self._audit(conn, ctx, operation, MemoryAuditOutcome.ALLOWED, "derived_source_removed",
+                        memory_id=derived.memory_id, integrity_sha256=new["integrity_sha256"])
 
     def transition(
         self,
@@ -1091,6 +1138,8 @@ class MemoryStore:
                     raise MemoryValidationError("sensitive notes cannot be archived")
                 if target is LifecycleState.EXPIRED:
                     return self._apply_expiry(conn, ctx, rec)
+            if target in (LifecycleState.DELETED, LifecycleState.FORGOTTEN):
+                self._redact_derived_summaries(conn, ctx, rec, op)
             if target is LifecycleState.DELETED:
                 old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
                 self._fts_delete(conn, memory_id)

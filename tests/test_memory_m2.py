@@ -227,7 +227,7 @@ def test_expiration_uses_trusted_clock_only(tmp_path):
 def test_fresh_db_is_v14_with_memory_tables(tmp_path):
     p = str(tmp_path / "fresh.db")
     CheckpointStore(p)
-    assert meta_version(p) == str(SCHEMA_VERSION) == "15"
+    assert meta_version(p) == str(SCHEMA_VERSION) == "16"
     tabs = tables(p)
     assert {"memories", "memory_revisions", "memory_audit"} <= tabs
 
@@ -238,7 +238,7 @@ def test_v13_fixture_migrates_and_preserves_everything(tmp_path):
     assert "memories" not in tables(p)
     size_before = os.path.getsize(p)
     CheckpointStore(p)  # migrates 13 -> 14 atomically
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
     assert {"memories", "memory_revisions", "memory_audit"} <= tables(p)
     conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
     try:
@@ -262,7 +262,7 @@ def test_migration_is_idempotent(tmp_path):
     v1 = meta_version(p)
     CheckpointStore(p)  # reopen: no-op
     CheckpointStore(p)
-    assert meta_version(p) == v1 == "15"
+    assert meta_version(p) == v1 == "16"
 
 
 def test_interrupted_migration_rolls_back_and_retries(tmp_path, monkeypatch):
@@ -285,7 +285,7 @@ def test_interrupted_migration_rolls_back_and_retries(tmp_path, monkeypatch):
         conn.close()
     monkeypatch.undo()
     cp = CheckpointStore(p)  # retry succeeds
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
     assert cp._conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
 
 
@@ -308,13 +308,13 @@ def test_concurrent_initialization_two_connections(tmp_path):
     for t in threads:
         t.join(timeout=30)
     assert results == ["ok", "ok"], results
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
 
 
 def test_future_schema_rejected_and_v090_cannot_open_v15(tmp_path, monkeypatch):
     p = str(tmp_path / "f.db")
     CheckpointStore(p)
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
     conn = sqlite3.connect(p)
     conn.execute("UPDATE meta SET value='999' WHERE key='schema_version'")
     conn.commit()
@@ -338,7 +338,7 @@ def test_historical_migration_chain_still_works(tmp_path):
     conn.commit()
     conn.close()
     CheckpointStore(p)
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
     assert "memories" in tables(p)
 
 
@@ -439,7 +439,7 @@ def test_restore_v13_backup_in_compatible_runtime(tmp_path, monkeypatch):
         restore_database(res.path, dest)
     # and THIS runtime migrates the restored file forward with data intact
     cp = CheckpointStore(str(dest))
-    assert meta_version(str(dest)) == "15"
+    assert meta_version(str(dest)) == "16"
     assert cp._conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 1
 
 
@@ -450,7 +450,7 @@ def test_pre_migration_backup_dir_option(tmp_path):
     backups = list(bdir.glob("geosgan-hive-backup-*.db"))
     assert len(backups) == 1
     assert meta_version(str(backups[0])) == "13"  # snapshot taken BEFORE migration
-    assert meta_version(p) == "15"
+    assert meta_version(p) == "16"
 
 
 # ============================ D/E. durable repository =============================

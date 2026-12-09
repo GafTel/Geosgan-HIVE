@@ -228,5 +228,5 @@ def test_migration_and_backup_duration(tmp_path):
     print(f"\n[M4B-K] migration 1000 runs: {elapsed:.3f}s version={version} "
           f"runs_preserved={n_runs} db {before}B backups={len(backups)} ({bsize}B)")
     assert elapsed < MAX_MIGRATION_S
-    assert version == "15" and n_runs == 1000 and backups
+    assert version == "16" and n_runs == 1000 and backups
     cp2._conn.close()

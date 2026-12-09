@@ -36,7 +36,7 @@ measurements before making compatibility claims.
 | Stored or indirect prompt injection | `test_memory_m5.py`, `test_web_retrieval.py`, `test_parser_isolation.py` | Verify each new ingestion route and confirm model text cannot alter tool or provider grants. |
 | API identity and run lifecycle | `test_memory_api.py`, `test_app_api.py`, `test_run_admission.py` | API tests cover replay, cross-owner denial, and late responses after cancellation. Independently validate process interruption and cross-platform behavior. |
 | File and external access | `test_sandbox.py`, `test_tool_gateway.py`, `test_outbound.py` | Verify platform capability checks before expanding tool availability. |
-| Retention and sensitive content | `test_memory_m2.py`, `test_memory_m7.py` | Forgetting removes live content, free-text provenance and source pointers. Consolidation edits preserve lineage and inherited expiry. Propagation to separate derived copies and backup retention remain open. |
+| Retention and sensitive content | `test_memory_m2.py`, `test_memory_m7.py` | Forgetting removes live content, free-text provenance and source pointers. Consolidation edits preserve lineage and inherited expiry. Schema 16 redacts dependent reviewed copies transactionally and rejects cross-scope lineage. Previously untraceable copies and backups remain separate. |
 
 Existing security events record bounded identifiers and reason codes. SQLite
 audit rows can be modified by a compromised trusted host account. Evaluate

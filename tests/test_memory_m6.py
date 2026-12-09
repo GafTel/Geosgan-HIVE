@@ -1,5 +1,7 @@
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 
 import pytest
@@ -15,9 +17,11 @@ from geosgan_hive.memory import (
     ProjectStore,
     Trust,
 )
+from geosgan_hive.memory.backup import restore_database, verify_backup
 from geosgan_hive.memory.consolidation import ConsolidationRequest
 from geosgan_hive.memory.store import (
     MemoryConflictError,
+    MemoryCorruptionError,
     MemoryDeniedError,
     MemoryDisabledError,
     MemoryLimits,
@@ -196,3 +200,110 @@ def test_summary_edits_keep_review_evidence_and_cannot_extend_source_expiry(chec
     assert edited.provenance_json == result.provenance_json
     assert edited.retention.value == "expiring"
     assert edited.expires_at == second.expires_at
+
+
+@pytest.mark.parametrize("disposition", [LifecycleState.FORGOTTEN, LifecycleState.DELETED])
+def test_source_disposal_redacts_transitive_summaries_and_preserves_prior_revisions(
+    checkpoint, disposition,
+):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    first, source, request = proposal(store, summary="First copy of synthetic detail.")
+    first_summary = store.apply_consolidation(
+        OPERATOR, request, approved_digest=store.preview_consolidation(OPERATOR, request),
+    )
+    second = store.create(OWNER, {"memory_type": "semantic", "content": "Independent detail."})
+    request = ConsolidationRequest(
+        sources=tuple({"memory_id": item.memory_id, "revision": item.revision}
+                      for item in (second, first_summary)),
+        summary="Second copy of synthetic detail.",
+        disposition="combine",
+        review_note="Synthetic evidence only.",
+    )
+    second_summary = store.apply_consolidation(
+        OPERATOR, request, approved_digest=store.preview_consolidation(OPERATOR, request),
+    )
+    store.update(OWNER, second_summary.memory_id, {
+        "memory_type": "semantic", "content": "An edited copy of synthetic detail.",
+    }, expected_revision=second_summary.revision)
+
+    store.transition(OWNER, source.memory_id, disposition, expected_revision=source.revision)
+
+    for original in (first, second):
+        assert store.get(OWNER, original.memory_id) is None
+        redacted = store.get(OPERATOR, original.memory_id)
+        assert redacted.content is None and not redacted.retrievable
+        revisions = checkpoint._conn.execute(
+            "SELECT content FROM memory_revisions WHERE memory_id=? ORDER BY revision",
+            (original.memory_id,),
+        ).fetchall()
+        assert [row["content"] for row in revisions] == [original.content]
+    assert store.index_consistency()["consistent"] in (1, -1)
+
+
+def test_migration_recovers_reviewed_v15_lineage(tmp_path):
+    path = str(tmp_path / "memory-v15.db")
+    cp = CheckpointStore(path)
+    try:
+        memory = MemoryStore(store=cp, enabled=True, consolidation_enabled=True)
+        first, source, request = proposal(memory)
+        summary = memory.apply_consolidation(
+            OPERATOR, request, approved_digest=memory.preview_consolidation(OPERATOR, request),
+        )
+        with cp._conn:
+            cp._conn.execute("DROP TABLE memory_consolidation_edges")
+            cp._conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
+    finally:
+        cp.close()
+
+    cp = CheckpointStore(path)
+    try:
+        version = cp._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        assert version[0] == "16"
+        backup, = (tmp_path / "memory-v15.db.backups").glob("*.db")
+        assert verify_backup(backup)
+        restored = restore_database(backup, tmp_path / "restored-v15.db")
+        with closing(sqlite3.connect(restored)) as prior:
+            saved_version = prior.execute("SELECT value FROM meta WHERE key='schema_version'")
+            assert saved_version.fetchone()[0] == "15"
+        memory = MemoryStore(store=cp, enabled=True)
+        assert memory.get(OWNER, first.memory_id) == summary
+        memory.transition(OWNER, source.memory_id, LifecycleState.FORGOTTEN,
+                          expected_revision=source.revision)
+        assert memory.get(OWNER, first.memory_id) is None
+    finally:
+        cp.close()
+
+
+def test_corrupt_cross_scope_lineage_fails_closed(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True)
+    source = store.create(OWNER, {"memory_type": "semantic", "content": "Source."})
+    other = MemoryActorContext.for_principal(Principal(kind="user", name="other"))
+    foreign = store.create(other, {"memory_type": "semantic", "content": "Unrelated."})
+    with checkpoint._conn:
+        checkpoint._conn.execute(
+            "INSERT INTO memory_consolidation_edges VALUES (?,?,?,?)",
+            (source.memory_id, source.revision, foreign.memory_id, 2),
+        )
+    with pytest.raises(MemoryCorruptionError, match="crosses a memory scope"):
+        store.transition(OWNER, source.memory_id, LifecycleState.DELETED,
+                         expected_revision=source.revision)
+    assert store.get(OWNER, source.memory_id) == source
+    assert store.get(other, foreign.memory_id) == foreign
+
+
+def test_lineage_survives_revision_pruning(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True,
+                        limits=MemoryLimits(max_revisions_per_memory=1))
+    first, source, request = proposal(store)
+    summary = store.apply_consolidation(
+        OPERATOR, request, approved_digest=store.preview_consolidation(OPERATOR, request),
+    )
+    store.update(OWNER, first.memory_id, {
+        "memory_type": "semantic", "content": "An edited copy.",
+    }, expected_revision=summary.revision)
+    revised_source = store.update(OWNER, source.memory_id, {
+        "memory_type": "semantic", "content": "Revised source.",
+    }, expected_revision=source.revision)
+    store.transition(OWNER, source.memory_id, LifecycleState.FORGOTTEN,
+                     expected_revision=revised_source.revision)
+    assert store.get(OWNER, first.memory_id) is None

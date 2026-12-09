@@ -61,6 +61,16 @@ Forgetting a memory also clears the record's source pointer and free-text
 provenance from its live SQLite tombstone. This applies to new forget
 operations. Existing tombstones can be individually deleted. Ordinary
 edits to a reviewed consolidation retain its reviewed source lineage and
-can shorten its inherited expiry but cannot extend it. Forgetting a source
-does not yet propagate to separate derived summaries or older backup
-copies. The logical cleanup does not guarantee physical erasure.
+can shorten its inherited expiry but cannot extend it.
+
+Schema 16 tracks source revisions used in reviewed consolidations. Forgetting
+or deleting a source removes the live content and affected revisions of
+dependent summaries, including transitive dependencies and later edits. The
+operation archives an affected current summary and preserves its earlier
+independent revisions. Scope validation, source disposal, redaction, quota
+updates and index cleanup run in one SQLite transaction. Existing v15
+databases with user data receive a verified backup before migration.
+Migration can recover reviewed links when both source revision and digest
+remain verifiable. Older missing lineage, copies already exported, old
+backups and unrelated manual copies require separate handling. Logical
+cleanup does not guarantee physical erasure.

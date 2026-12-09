@@ -40,7 +40,7 @@ AUDIT_REASON_CODES = frozenset({
     "revision_conflict", "invalid_transition", "not_active", "not_retrievable",
     "corruption_fail_closed", "credential_refused", "search", "rebuild_index",
     "combine", "resolve_conflict", "exported",
-    "index_inconsistent",
+    "index_inconsistent", "derived_source_removed",
 })
 _REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 

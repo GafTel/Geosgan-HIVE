@@ -26,9 +26,9 @@ byte quotas and check source visibility under the same transaction.
 This is an internal trusted-runtime operation. A review frontend must display
 the exact proposal and require an operator action before submitting its digest.
 The digest binds that proposal and has no authentication role. This milestone
-does not call an LLM or infer which conflicting statement is true. Derived
-summaries may still contain information from later forgotten sources. Source
-lifecycle propagation and explicit user privacy controls belong to M7.
+does not call an LLM or infer which conflicting statement is true. Schema 16
+records review dependencies for source disposal.
+[persistent-memory-engine-m7.md](persistent-memory-engine-m7.md)
 
 ## Storage protection
 

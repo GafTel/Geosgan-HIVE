@@ -251,7 +251,9 @@ async function refreshMemory() {
         ids: [memory.memory_id]
       })),
       action("Forget", async () => {
-        if (!window.confirm("Remove this memory and its live revision history?")) return;
+        if (!window.confirm(
+          "Remove this memory, its live revision history, and affected content in dependent summaries?"
+        )) return;
         await request(`/v1/memories/${id}/transition`, {
           method: "POST", data: { revision: memory.revision, target: "forget" }
         });

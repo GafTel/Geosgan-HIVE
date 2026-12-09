@@ -23,7 +23,21 @@ from .errors import CheckpointError, QuotaExhaustedError
 #: refuses to open a v14 database (verified: the `v > SCHEMA_VERSION` check).
 #: v0.10.0 M4B: schema v15 = v14 + projects/conversations/messages + durable
 #: runs.owner. Older runtimes refuse v15 via the same `v > SCHEMA_VERSION` check.
-SCHEMA_VERSION = 15
+#: v16 preserves reviewed consolidation dependencies across revision pruning.
+SCHEMA_VERSION = 16
+
+_CONSOLIDATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memory_consolidation_edges (
+    source_id TEXT NOT NULL,
+    source_revision INTEGER NOT NULL CHECK (source_revision >= 1),
+    target_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+    target_revision INTEGER NOT NULL CHECK (target_revision >= 2),
+    PRIMARY KEY (source_id, source_revision, target_id),
+    CHECK (source_id <> target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mem_consolidation_target
+    ON memory_consolidation_edges (target_id, target_revision);
+"""
 
 #: v0.10.0 M2 (additive v13 -> v14): durable memory tables. Purely additive
 #: (IF NOT EXISTS); all v13 data preserved. The FTS5 virtual table lives in
@@ -962,6 +976,8 @@ class CheckpointStore:
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
             if row is None:
+                if SCHEMA_VERSION >= 16:
+                    _exec_schema(self._conn, _CONSOLIDATION_SCHEMA)
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
                     (str(SCHEMA_VERSION),),
@@ -1020,6 +1036,8 @@ class CheckpointStore:
                         self._migrate_13_to_14()
                     elif v == 14:
                         self._migrate_14_to_15()
+                    elif v == 15:
+                        self._migrate_15_to_16()
                     else:
                         raise CheckpointError(
                             f"checkpoint database {self.path!r} has schema_version {v}, "
@@ -1258,6 +1276,14 @@ class CheckpointStore:
         self._conn.execute(
             "UPDATE meta SET value=? WHERE key='schema_version'", (str(15),)
         )
+
+    def _migrate_15_to_16(self) -> None:
+        """Create durable lineage and recover available reviewed v15 revisions."""
+        from .memory.consolidation import backfill_consolidation_edges
+
+        _exec_schema(self._conn, _CONSOLIDATION_SCHEMA)
+        backfill_consolidation_edges(self._conn)
+        self._conn.execute("UPDATE meta SET value='16' WHERE key='schema_version'")
 
     def _harden_permissions(self) -> None:
         """Best-effort: owner-only permissions on the database files (POSIX).
