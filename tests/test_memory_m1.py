@@ -476,9 +476,10 @@ def test_lifecycle_transitions():
     assert validate_transition(LifecycleState.ACTIVE, LifecycleState.DELETED)
     assert validate_transition(LifecycleState.ACTIVE, LifecycleState.EXPIRED)
     assert validate_transition(LifecycleState.ARCHIVED, LifecycleState.EXPIRED)
+    assert validate_transition(LifecycleState.EXPIRED, LifecycleState.DELETED)
+    assert validate_transition(LifecycleState.FORGOTTEN, LifecycleState.DELETED)
     for bad in ((LifecycleState.FORGOTTEN, LifecycleState.ACTIVE),
                 (LifecycleState.DELETED, LifecycleState.ACTIVE),
-                (LifecycleState.EXPIRED, LifecycleState.DELETED),
                 (LifecycleState.ARCHIVED, LifecycleState.ACTIVE),
                 (LifecycleState.FORGOTTEN, LifecycleState.FORGOTTEN)):
         with pytest.raises(LifecycleError):

@@ -4,7 +4,8 @@ States and permitted transitions:
 
 - ACTIVE   -> ARCHIVED, FORGOTTEN, DELETED, EXPIRED
 - ARCHIVED -> FORGOTTEN, DELETED, EXPIRED
-- FORGOTTEN, DELETED, EXPIRED -> terminal (no transitions)
+- FORGOTTEN, EXPIRED -> DELETED only
+- DELETED -> terminal
 
 Retrieval eligibility: ONLY `active` memories are eligible for ordinary
 retrieval. archived / forgotten / deleted / expired are NOT retrievable.
@@ -61,9 +62,9 @@ _TRANSITIONS: dict[LifecycleState, frozenset] = {
         LifecycleState.DELETED,
         LifecycleState.EXPIRED,
     }),
-    LifecycleState.FORGOTTEN: frozenset(),
+    LifecycleState.FORGOTTEN: frozenset({LifecycleState.DELETED}),
     LifecycleState.DELETED: frozenset(),
-    LifecycleState.EXPIRED: frozenset(),
+    LifecycleState.EXPIRED: frozenset({LifecycleState.DELETED}),
 }
 
 #: only active memories are eligible for ordinary retrieval

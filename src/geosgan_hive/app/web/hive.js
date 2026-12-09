@@ -180,24 +180,39 @@ async function download(path, filename, data) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function manageArchived(kind, record, id, refresh) {
+  const operation = record.status === "archived" ? "delete" : "archive";
+  const label = operation === "delete" ? "Delete" : "Archive";
+  return action(label, async () => {
+    if (!window.confirm(`${label} "${record.title}"?`)) return;
+    await request(`/v1/${kind}/${encodeURIComponent(id)}/disposal`, {
+      method: "POST", data: { action: operation, revision: record.revision }
+    });
+    await refresh();
+  });
+}
+
 async function refreshProjects() {
-  const projects = await request("/v1/projects");
+  const projects = await request("/v1/projects?include_archived=true");
   list("project-list", projects.map((project) => row(project.title,
-    element("p", project.description || project.status))), "No projects yet.");
+    element("p", project.description || project.status),
+    manageArchived("projects", project, project.project_id, refreshProjects))), "No projects yet.");
   for (const id of ["conversation-project", "memory-project"]) {
     const select = byId(id);
     const previous = select.value;
     select.replaceChildren(new Option("Personal", ""),
-      ...projects.map((project) => new Option(project.title, project.project_id)));
+      ...projects.filter((project) => project.status !== "archived")
+        .map((project) => new Option(project.title, project.project_id)));
     if ([...select.options].some((option) => option.value === previous)) select.value = previous;
   }
 }
 
 async function refreshConversations() {
-  const conversations = await request("/v1/conversations");
+  const conversations = await request("/v1/conversations?include_archived=true");
   list("conversation-list", conversations.map((item) => {
     const entry = element("li");
-    entry.append(action(item.title, () => loadHistory(item.conversation_id, false)));
+    entry.append(action(item.title, () => loadHistory(item.conversation_id, false)),
+      manageArchived("conversations", item, item.conversation_id, refreshConversations));
     return entry;
   }), "No conversations yet.");
 }

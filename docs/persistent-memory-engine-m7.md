@@ -43,5 +43,16 @@ records, conversations, project archival, exports, SQLite WAL, snapshots and
 backup copies have their own retention. They must be managed separately.
 Sensitive notes are neither included in a memory transfer nor removed from a
 database-level backup by deleting them later from the live database.
-Application-layer encryption, secure erasure, and complete project-wide
+Application-layer encryption, secure erasure, and cascading project-wide
 deletion are outside this checkpoint. See the M6 storage protection guidance.
+
+## Archive and disposal checkpoint
+
+The local API supports revision-checked archival and deletion. An archived
+conversation can be deleted by its owner or the operator after any associated
+active or resumable run has stopped. Its current message rows are removed in
+the same SQLite transaction. An archived project may be deleted only after
+its memory and conversations have been handled separately. Project deletion
+does not silently cascade other principals' records. Expired and forgotten
+individual memory rows can be deleted explicitly. Audit metadata and any
+separate run checkpoints, artifacts and backups follow their own retention.

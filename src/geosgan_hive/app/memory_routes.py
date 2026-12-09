@@ -44,6 +44,11 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class DisposeResource(StrictModel):
+    revision: int = Field(strict=True, ge=1)
+    action: Literal["archive", "delete"]
+
+
 class EditMemory(StrictModel):
     revision: int = Field(strict=True, ge=1)
     record: MemoryRecordInput
@@ -95,7 +100,7 @@ def register_memory_routes(
     memories = MemoryStore(
         store=rt.store, enabled=True,
         consolidation_enabled=config.memory_consolidation_enabled,
-        sensitive_enabled=config.sensitive_notes_enabled,
+        sensitive_enabled=config.sensitive_notes_enabled, require_project_opt_in=True,
     )
     projects = ProjectStore(store=rt.store, enabled=True)
     conversations = ConversationStore(store=rt.store, enabled=True)
@@ -115,9 +120,10 @@ def register_memory_routes(
     memory_operator = Depends(operator)
 
     @app.get("/v1/projects")
-    def list_projects(limit: Page = 25, offset: Offset = 0, ctx=memory_actor):
+    def list_projects(limit: Page = 25, offset: Offset = 0, include_archived: bool = False,
+                      ctx=memory_actor):
         with _errors():
-            return projects.list(ctx, limit=limit, offset=offset)
+            return projects.list(ctx, limit=limit, offset=offset, include_archived=include_archived)
 
     @app.post("/v1/projects", status_code=201)
     def create_project(body: ProjectRecordInput, ctx=memory_actor):
@@ -129,16 +135,33 @@ def register_memory_routes(
         with _errors():
             return _present(projects.get(ctx, project_id))
 
+    @app.post("/v1/projects/{project_id}/disposal")
+    def dispose_project(project_id: str, body: DisposeResource, ctx=memory_actor):
+        with _errors():
+            if body.action == "archive":
+                return projects.archive(ctx, project_id, expected_revision=body.revision)
+            projects.delete(ctx, project_id, expected_revision=body.revision)
+            return {"status": "deleted"}
+
     @app.get("/v1/conversations")
     def list_conversations(project_id: Project = None, limit: Page = 25, offset: Offset = 0,
-                           ctx=memory_actor):
+                           include_archived: bool = False, ctx=memory_actor):
         with _errors():
-            return conversations.list(ctx, project_id=project_id, limit=limit, offset=offset)
+            return conversations.list(ctx, project_id=project_id, limit=limit, offset=offset,
+                                      include_archived=include_archived)
 
     @app.post("/v1/conversations", status_code=201)
     def create_conversation(body: ConversationRecordInput, ctx=memory_actor):
         with _errors():
             return conversations.create(ctx, body)
+
+    @app.post("/v1/conversations/{conversation_id}/disposal")
+    def dispose_conversation(conversation_id: str, body: DisposeResource, ctx=memory_actor):
+        with _errors():
+            if body.action == "archive":
+                return conversations.archive(ctx, conversation_id, expected_revision=body.revision)
+            conversations.delete(ctx, conversation_id, expected_revision=body.revision)
+            return {"status": "deleted"}
 
     @app.get("/v1/conversations/{conversation_id}/messages")
     def history(conversation_id: str, limit: Page = 25,

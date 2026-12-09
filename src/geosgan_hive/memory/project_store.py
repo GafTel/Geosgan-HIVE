@@ -184,8 +184,8 @@ class ProjectStore:
              detail[:512], integrity_sha256, self._now_iso()),
         )
         conn.execute(
-            "DELETE FROM project_audit WHERE seq NOT IN "
-            "(SELECT seq FROM project_audit ORDER BY seq DESC LIMIT ?)",
+            "DELETE FROM project_audit WHERE seq <= "
+            "(SELECT seq FROM project_audit ORDER BY seq DESC LIMIT 1 OFFSET ?)",
             (MAX_AUDIT_ROWS,),
         )
 
@@ -490,6 +490,31 @@ class ProjectStore:
                         MemoryAuditOutcome.ALLOWED, "archived", project_id=project_id,
                         integrity_sha256=new_rec.integrity_sha256)
             return new_rec
+
+    def delete(self, ctx: MemoryActorContext, project_id: str, *, expected_revision: int) -> None:
+        """Remove an empty archived project, without cascading other principals' data."""
+        self._check_enabled()
+        with self._txn() as conn:
+            rec = self._load_project(conn, project_id)
+            operation = ProjectOperation.DELETE
+            self._authorize(conn, ctx, operation, project=rec)
+            if rec.revision != expected_revision or rec.status is not ProjectStatus.ARCHIVED:
+                raise MemoryConflictError("archive the current project before deletion")
+            remaining = conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE project_id=?) "
+                "OR EXISTS(SELECT 1 FROM memories WHERE project_id=?)",
+                (project_id, project_id),
+            ).fetchone()[0]
+            if remaining:
+                raise MemoryConflictError("dispose of project records before deleting the project")
+            conn.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+            self._bump(conn, f"proj_count:{rec.owner}", -1)
+            conn.execute("DELETE FROM meta WHERE key IN (?,?,?)", (
+                f"member_count:{project_id}", f"conv_count:proj:{project_id}",
+                f"mem_bytes:project:{project_id}",
+            ))
+            self._audit(conn, ctx, operation.value, MemoryAuditOutcome.ALLOWED, "deleted",
+                        project_id=project_id, integrity_sha256=rec.integrity_sha256)
 
     # ---- membership -----------------------------------------------------------
 

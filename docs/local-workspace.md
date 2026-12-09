@@ -40,3 +40,8 @@ For a reproducible browser walkthrough, install the dev/API extras and have
 Playwright and Chromium available. Set `HIVE_CHROMIUM` to an existing
 Chromium executable and run `python scripts/smoke_gui.py`. The smoke starts
 an ephemeral loopback server and blocks off-origin requests in Chromium.
+
+The archive/delete controls require an explicit confirmation. Empty archived
+projects and archived conversations can be deleted through their scoped API
+actions. Archive remains a separate state change. See [the disposal notes](persistent-memory-engine-m7.md)
+for the retained copies and the revision rules.

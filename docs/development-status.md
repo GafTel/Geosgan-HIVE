@@ -68,7 +68,7 @@ The first cumulative M8 run exposed a same-project sharing regression in
 M7. This branch restores the existing membership-authorized project listing
 and recall behavior while keeping agent recall bound to its trusted project.
 
-## Checkpoint 6 — distribution preparation
+## Checkpoint 6 — distribution preparation (3370ec6, ef85dfa)
 
 `feat/portable-distribution` adds a hash-bearing uv lock, an immutable
 Actions toolchain, wheel/sdist generation, optional host-specific offline
@@ -76,6 +76,16 @@ wheelhouse staging, checksum manifests and an offline browser CI job. The
 installation guide covers user-level Windows and Linux paths, backup, upgrade
 and rollback. Platform claims remain limited to platforms actually exercised.
 The inherited package version remains 0.9.0 pending a qualified release.
+
+## Checkpoint 7 — explicit workspace disposal
+
+`feat/workspace-disposal` adds archive-before-delete for conversations and
+empty projects, checks project memory opt-in for API writes, and permits
+explicit deletion of expired or forgotten individual memories. API actions
+are revision-bound and archive/delete controls ask for confirmation in the
+workspace. Ninety-one focused tests passed before the audit-pruning update.
+The update replaces table-wide audit pruning with a sequence cutoff using
+the same retention count.
 
 ## Remote write blocker
 
@@ -86,8 +96,8 @@ path. Local branches and commits remain available while awaiting renewed
 write access. Draft PRs and new GitHub CI runs have not been created.
 
 
-1. M7 follow-through. Add an explicit project/conversation disposal workflow
-   and derived-summary propagation. Verify restore and backup boundaries.
+1. M7 follow-through. Verify restoration on supported hosts and design
+   derived-summary privacy propagation across retained revisions and backups.
 2. M8/M9 follow-through. Wire durable conversation turns to normal model runs
    with trusted ownership, idempotency, cancellation and context budgets.
    Complete security, migration and packaging evidence for v0.10.
@@ -106,3 +116,10 @@ scoped and review dependency pins and build-tool advisories. Confirm project
 license terms before final distribution because no tracked project license was
 present at the baseline. Publication, final acceptance, and any paid service
 require owner approval. Development uses no paid model calls.
+
+## Local performance evidence
+
+On the Linux Python 3.12.14 host, a synthetic run of 2,500 SQLite memory
+creates at a 500-row audit cap took 5.592 seconds before sequence-cutoff
+pruning and 4.737 seconds after. Both retained exactly 500 rows. This was
+one paired run on a shared test host and does not establish a performance SLA.

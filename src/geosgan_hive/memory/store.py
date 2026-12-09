@@ -158,6 +158,7 @@ class MemoryStore:
         require_fts: bool | None = None,
         consolidation_enabled: bool = False,
         sensitive_enabled: bool = False,
+        require_project_opt_in: bool = False,
     ) -> None:
         self._clock = clock
         self._limits = limits or MemoryLimits()
@@ -167,6 +168,7 @@ class MemoryStore:
         self.enabled = bool(enabled)
         self._consolidation_enabled = consolidation_enabled
         self._sensitive_enabled = sensitive_enabled
+        self._require_project_opt_in = require_project_opt_in
         if store is not None and path is not None:
             raise ValueError("pass either path or store, not both")
         if store is not None:
@@ -302,8 +304,8 @@ class MemoryStore:
         )
         # bounded audit growth: keep the newest max_audit_rows (metadata only)
         conn.execute(
-            "DELETE FROM memory_audit WHERE seq NOT IN "
-            "(SELECT seq FROM memory_audit ORDER BY seq DESC LIMIT ?)",
+            "DELETE FROM memory_audit WHERE seq <= "
+            "(SELECT seq FROM memory_audit ORDER BY seq DESC LIMIT 1 OFFSET ?)",
             (self._limits.max_audit_rows,),
         )
 
@@ -509,6 +511,23 @@ class MemoryStore:
                         memory_id=record.memory_id if record else None,
                         detail=d.reason[:512])
             raise MemoryDeniedError("policy_denied", d.reason)
+        scope = record.project_id if record is not None else project_id
+        if (self._require_project_opt_in and scope not in (None, "global")
+                and op in (MemoryPermission.CREATE, MemoryPermission.UPDATE)):
+            row = conn.execute("SELECT * FROM projects WHERE project_id=?", (scope,)).fetchone()
+            if row is None:
+                raise MemoryDeniedError("policy_denied", "project memory is unavailable")
+            project = project_from_fields(dict(row))
+            settings = ProjectSettings.model_validate_json(project.settings_json)
+            member = conn.execute(
+                "SELECT role FROM project_members WHERE project_id=? AND principal_id=?",
+                (scope, ctx.principal.id),
+            ).fetchone()
+            can_edit = (ctx.role is Role.OPERATOR
+                        or (member is not None and member["role"] in ("owner", "member")))
+            if (not can_edit or project.status is not ProjectStatus.ACTIVE
+                    or not settings.memory_enabled):
+                raise MemoryDeniedError("policy_denied", "project memory is unavailable")
         if detail:
             self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, reason_code,
                         memory_id=record.memory_id if record else None, detail=detail)
@@ -1042,8 +1061,8 @@ class MemoryStore:
         }[target]
         with self._txn() as conn:
             rec = self._load_record(conn, memory_id)
-            if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
-                    and self._is_expired(rec) and target is not LifecycleState.EXPIRED:
+            if (rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED)
+                    and self._is_expired(rec) and target is LifecycleState.ARCHIVED):
                 rec = self._apply_expiry(conn, ctx, rec)
             self._authorize(conn, ctx, op, record=rec)
             try:

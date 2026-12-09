@@ -34,7 +34,9 @@ async def test_memory_api_scope_and_rotation(tmp_path, monkeypatch):
                     make_client(rt, token=CL2_TOK) as other,
                     make_client(rt, token=None) as anonymous):
             assert (await anonymous.get("/v1/memories")).status_code == 401
-            project = await owner.post("/v1/projects", json={"title": "Private"})
+            project = await owner.post("/v1/projects", json={
+                "title": "Private", "settings": {"memory_enabled": True},
+            })
             assert project.status_code == 201
             project_id = project.json()["project_id"]
             assert (await other.get(f"/v1/projects/{project_id}")).status_code == 404
@@ -87,6 +89,48 @@ async def test_conversation_history_is_scoped_and_append_replays(tmp_path, monke
             assert hidden.status_code == 404
             assert "Private note" not in hidden.text
             assert (await owner.get(url)).json()["messages"][0]["content"] == "Private note"
+    finally:
+        rt.shutdown()
+        rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_archive_then_delete_is_revision_bound_and_scoped(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True})
+    try:
+        async with (make_client(rt, token=CL_TOK) as owner,
+                    make_client(rt, token=CL2_TOK) as other):
+            project = await owner.post("/v1/projects", json={"title": "Project"})
+            project_id = project.json()["project_id"]
+            # The API's project opt-in blocks memory edits in a disabled project.
+            memory = await owner.post("/v1/memories", json={
+                "memory_type": "semantic", "content": "not written", "project_id": project_id,
+            })
+            assert memory.status_code == 404
+            conversation = await owner.post("/v1/conversations", json={
+                "title": "Conversation", "project_id": project_id,
+            })
+            assert conversation.status_code == 201
+            cpath = f"/v1/conversations/{conversation.json()['conversation_id']}"
+            ppath = f"/v1/projects/{project_id}"
+            assert (await owner.post(f"{cpath}/messages", json={
+                "message": {"content": "removed from current tables"},
+                "idempotency_key": "owner-note",
+            })).status_code == 201
+
+            archive = {"action": "archive", "revision": 1}
+            delete = {"action": "delete", "revision": 2}
+            for path in (ppath, cpath):
+                assert (await other.post(f"{path}/disposal", json=archive)).status_code == 404
+                assert (await owner.post(f"{path}/disposal", json=delete)).status_code == 409
+                assert (await owner.post(f"{path}/disposal", json=archive)).status_code == 200
+            assert (await owner.post(f"{ppath}/disposal", json=delete)).status_code == 409
+            assert (await owner.post(f"{cpath}/disposal", json=delete)).status_code == 200
+            assert (await owner.get(f"{cpath}/messages")).status_code == 404
+            assert (await owner.post(f"{ppath}/disposal", json=delete)).status_code == 200
+            assert (await owner.get(ppath)).status_code == 404
+            rows = rt.store._conn.execute("SELECT COUNT(*) FROM conversation_messages")
+            assert rows.fetchone()[0] == 0
     finally:
         rt.shutdown()
         rt.store.close()

@@ -212,8 +212,8 @@ class ConversationStore:
              detail[:512], integrity_sha256, self._now_iso()),
         )
         conn.execute(
-            "DELETE FROM conversation_audit WHERE seq NOT IN "
-            "(SELECT seq FROM conversation_audit ORDER BY seq DESC LIMIT ?)",
+            "DELETE FROM conversation_audit WHERE seq <= "
+            "(SELECT seq FROM conversation_audit ORDER BY seq DESC LIMIT 1 OFFSET ?)",
             (MAX_AUDIT_ROWS,),
         )
 
@@ -596,6 +596,33 @@ class ConversationStore:
         return self._mutate(ctx, conversation_id, ConversationOperation.ARCHIVE,
                             expected_revision=expected_revision,
                             new_status=ConversationStatus.ARCHIVED)
+
+    def delete(self, ctx: MemoryActorContext, conversation_id: str, *,
+               expected_revision: int) -> None:
+        """Purge an archived conversation and its messages from live tables."""
+        self._check_enabled()
+        with self._txn() as conn:
+            rec = self._load_conversation(conn, conversation_id)
+            operation = ConversationOperation.DELETE
+            self._authorize(conn, ctx, operation, conv=rec)
+            if rec.revision != expected_revision or rec.status is not ConversationStatus.ARCHIVED:
+                raise MemoryConflictError("archive the current conversation before deletion")
+            active = conn.execute(
+                "SELECT 1 FROM conversation_messages m JOIN runs r ON r.run_id=m.run_id "
+                "WHERE m.conversation_id=? AND r.state IN "
+                "('running','waiting_for_provider','ready_to_resume') LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            if active is not None:
+                raise MemoryConflictError("conversation has an active or resumable run")
+            conn.execute("DELETE FROM conversations WHERE conversation_id=?", (conversation_id,))
+            key = (f"conv_count:proj:{rec.project_id}" if rec.project_id
+                   else f"conv_count:{rec.owner}")
+            self._bump(conn, key, -1)
+            conn.execute("DELETE FROM meta WHERE key IN (?,?)",
+                         (f"msg_count:{conversation_id}", f"hist_bytes:{conversation_id}"))
+            self._audit(conn, ctx, operation.value, MemoryAuditOutcome.ALLOWED, "deleted",
+                        conversation_id=conversation_id, integrity_sha256=rec.integrity_sha256)
 
     # ---- messages -------------------------------------------------------------
 
