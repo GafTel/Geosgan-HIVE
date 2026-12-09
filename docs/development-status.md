@@ -186,3 +186,8 @@ If interrupted, rebuild with
 The package version is unchanged across checkpoints, so check that the
 installed source reflects the selected revision before running
 `python -m pytest -q -o pythonpath= -m "not integration"` in the locked venv.
+
+The exact locked installed regression at ba421c4 completed with 1,428 passed
+and 16 warnings in 424.01 seconds. The initially attempted regression was
+stopped after detecting an older same-version install, then rerun after an
+explicit package reinstall and source comparison.
