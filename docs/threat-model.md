@@ -42,3 +42,19 @@ Existing security events record bounded identifiers and reason codes. SQLite
 audit rows can be modified by a compromised trusted host account. Evaluate
 tamper-evident logging only for deployments that have an independently
 protected integrity anchor, a retention policy and a concrete audit need.
+
+## Linux isolation probe
+
+A controlled Bubblewrap probe used a fresh user and network namespace and
+mounted only a read-only system tree. The child could not see a synthetic host
+file, write under the bound tree, or connect to a synthetic host loopback
+listener. The ordinary task sandbox denied the netlink creation needed by
+Bubblewrap. The managed test execution path allowed it. This difference
+requires a deployment capability check before enabling any worker feature
+that relies on these namespaces.
+
+The host reported a seccomp filter. A read-only Landlock ABI probe returned
+ENOSYS on this execution path. Neither result qualifies a worker policy.
+AppArmor and native mobile sandboxing remain unverified. Keep the existing
+production tool and parser restrictions while evaluating a repeatable
+capability probe and bounded worker launch.
