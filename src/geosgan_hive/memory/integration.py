@@ -369,6 +369,11 @@ class ConversationRunner:
         explicit truncation (oldest history first, memory block dropped first)."""
         self._check_enabled()
         lim = self._limits
+        budget = lim.max_context_bytes
+        sys_bytes = len(system_prompt.encode("utf-8"))
+        user_bytes = len(user_text.encode("utf-8"))
+        if sys_bytes + user_bytes > budget:
+            raise MemoryValidationError("system prompt and task exceed the context byte budget")
         h_limit = min(history_limit or lim.max_history_messages,
                       lim.max_history_messages)
         msgs, max_seq, truncated = self._history_page(binding, h_limit)
@@ -387,14 +392,10 @@ class ConversationRunner:
             mem_text, mem_ids, mem_unavail, mem_err = self._memory_block(
                 binding, memory_query)
 
-        budget = lim.max_context_bytes
-        sys_bytes = len(system_prompt.encode("utf-8"))
-        user_bytes = len(user_text.encode("utf-8"))
         # memory block dropped first if over budget; then history trimmed
         mem_block = mem_text if (sys_bytes + user_bytes + len(history_text.encode()) +
                                  len(mem_text.encode())) <= budget else ""
         if mem_block == "" and mem_text:
-            mem_err = mem_err  # keep flag; block dropped for budget
             mem_ids = ()
         hist_text = history_text
         if sys_bytes + user_bytes + len(hist_text.encode()) + len(mem_block.encode()) > budget:
@@ -411,10 +412,11 @@ class ConversationRunner:
             marker = [TRUNCATION_MARKER] if truncated else []
             hist_text = "\n".join(keep_head + marker + body + keep_tail)
 
-        messages = [
-            Message(role="system", content=system_prompt),
-            Message(role="user", content=hist_text),
-        ]
+        messages = [Message(role="system", content=system_prompt)]
+        if sys_bytes + user_bytes + len(hist_text.encode()) <= budget:
+            messages.append(Message(role="user", content=hist_text))
+        else:
+            truncated = True
         if mem_block:
             messages.append(Message(role="user", content=mem_block))
         messages.append(Message(role="user", content=user_text))

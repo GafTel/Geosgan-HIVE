@@ -147,3 +147,9 @@ resume here after confirming quota availability, inspect the installed
 regression log, then wire normal conversation turns through the M5 binding
 and lease boundary. GitHub development writes remain blocked by the previously
 reported HTTP 403 until the connector grant changes.
+
+Follow-up to e307909 applies a strict byte ceiling to the assembled M5 context.
+Oversized required input is rejected before model dispatch. Optional history
+framing is omitted if it cannot fit, and truncation is reported. The M5 suite
+passed 23 tests. The next engineering task remains durable conversation turns
+through the existing binding and lease checks.

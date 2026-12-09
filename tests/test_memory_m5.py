@@ -400,12 +400,29 @@ def test_context_budget_enforced_with_explicit_truncation(tmp_path):
     b = binding_for(cp, ps, cs, conv)
     bundle = runner.build_context(b, user_text="now?", system_prompt="sys",
                                   memory_query=None, history_limit=10)
-    assert bundle.context_bytes <= 1024 + 256  # small slack for framing lines
+    assert bundle.context_bytes <= 1024
     assert bundle.history_truncated
     text = "\n".join(m.content for m in bundle.messages)
     assert "earlier messages omitted" in text
     # most recent messages kept
     assert "msg 29" in text
+
+
+
+def test_context_budget_covers_required_content_and_optional_framing(tmp_path):
+    from geosgan_hive.memory import ContextLimits, MemoryValidationError
+
+    cp, ps, cs, ms, runner, _ = make_stack(tmp_path)
+    runner._limits = ContextLimits(max_context_bytes=1024)
+    _, conv = make_project_conv(ps, cs)
+    make_run(cp)
+    binding = binding_for(cp, ps, cs, conv)
+    task = "é" * 510
+    bundle = runner.build_context(binding, user_text=task, system_prompt="sys")
+    assert bundle.context_bytes == 1023
+    assert [message.content for message in bundle.messages] == ["sys", task]
+    with pytest.raises(MemoryValidationError, match="context byte budget"):
+        runner.build_context(binding, user_text=task + "é", system_prompt="sys")
 
 
 def test_retrieval_degraded_mode_is_explicit_not_fallback(tmp_path):
