@@ -230,3 +230,38 @@ The offline Chromium smoke exercises a browser turn end to end, returns
 to the conversation, and checks both the saved prompt and assistant reply.
 It passed at 1280 × 900 and 390 × 844. The scripted run measured 446 ms
 on this single host run. That latency excludes model inference.
+
+## Checkpoint 10 — retention controls and qualification
+
+Commit 0b10e65 keeps reviewed consolidation lineage and the earliest expiry
+on ordinary edits. It also clears the source pointer and free-text metadata
+on new forget operations. Both regressions failed before the fix. The
+combined M2/M6/M7 suite passed 53 tests afterward. Commit ac397bb adds a
+passing API regression that cancels a turn with its model call still running
+and confirms the late result is never published.
+
+The locked qualification environment at ac397bb matched all 86 package
+source and asset files after explicitly rebuilding the package. Its results
+and exact source commit are under
+`/workspace/hive-mission-evidence/durable-turn-api/qualification/`. The
+preceding browser checkpoint bb81a7b passed clean Linux installs from a
+wheel and an sdist with verified SHA-256 checksums. Both installs ran the
+offline CLI demo from a fresh directory and reported only Ollama with the
+zero-cost gate configured. Those artifacts retain the inherited 0.9.0
+version and are development snapshots.
+
+The qualification inventory records the installed metadata of 86 locked
+third-party packages in `qualification/licenses.tsv`. This includes MPL 2.0
+terms reported by certifi and tqdm, which need to be accounted for if
+redistributing the wheelhouse. Package metadata is inventory evidence.
+Verify actual license files and redistribution notices before distribution.
+The repository still lacks a project license. Selecting a license requires
+the rights holder's decision.
+
+Next collect both regression logs and the latest artifact checksums.
+Then implement scope-bound tracking of consolidation dependencies to
+enforce source forget/delete across live derived content and retained
+revisions. Test transitive summaries, subsequent user edits, same-project
+authorization and transactional rollback. Document separately managed backups
+and legacy data that cannot be traced reliably. No GitHub writes, remote CI,
+or published releases were recorded.
