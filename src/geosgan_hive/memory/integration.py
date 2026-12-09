@@ -538,7 +538,8 @@ class ConversationRunner:
         # check-then-act race between concurrent duplicate submissions
         user_msg, created = self._cs.append_user_message_ex(
             self._user_ctx(fresh), conv_id, user_input,
-            idempotency_key=idempotency_key)
+            idempotency_key=idempotency_key, supervisor_ctx=self._supervisor_ctx(fresh),
+            lease_generation=binding.lease_generation)
         if not created:
             # same operation submitted again: return the original outcome
             reply = (self._existing_turn_reply(conv_id, idempotency_key)

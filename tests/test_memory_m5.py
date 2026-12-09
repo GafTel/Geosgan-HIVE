@@ -782,3 +782,28 @@ def test_cancel_during_execution_records_incomplete(tmp_path):
                             idempotency_key="x1", executor=fake.complete)
     assert r.status == "replayed" and not r.dispatched and len(fake.calls) == 0
     assert r.assistant_message.status.value == "incomplete"
+
+
+def test_turn_user_append_is_fenced_inside_transaction(tmp_path, monkeypatch):
+    cp, ps, cs, _ms, runner, _p = make_stack(tmp_path)
+    _, conv = make_project_conv(ps, cs)
+    make_run(cp)
+    binding = binding_for(cp, ps, cs, conv)
+    append = cs.append_user_message_ex
+
+    def append_after_takeover(*args, **kwargs):
+        cp._conn.execute(
+            "UPDATE runs SET lease_expires_at='2020-01-01T00:00:00+00:00' WHERE run_id='run_1'"
+        )
+        cp._conn.commit()
+        assert cp.takeover_lease_gen("run_1", "supervisor:s2") == 1
+        return append(*args, **kwargs)
+
+    def never_dispatch(_messages):
+        pytest.fail("stale worker dispatched the model")
+
+    monkeypatch.setattr(cs, "append_user_message_ex", append_after_takeover)
+    with pytest.raises(MemoryDeniedError, match="stale worker"):
+        runner.execute_turn(binding, ConversationMessageInput(content="stale"),
+                            idempotency_key="stale-user", executor=never_dispatch)
+    assert not cs.history(ALICE(), conv.conversation_id, HistoryQuery()).messages

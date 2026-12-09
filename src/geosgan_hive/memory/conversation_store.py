@@ -774,17 +774,9 @@ class ConversationStore:
         """UNTRUSTED entry point: always a USER message authored by the ctx
         principal (must be user/client kind — mint refuses anything else).
         Owner or project owner/member; viewers are read-only."""
-        self._check_enabled()
-        if not isinstance(ctx, MemoryActorContext):
-            raise MemoryDeniedError("untrusted_context",
-                                    "ctx must be a MemoryActorContext")
-        with self._txn() as conn:
-            conv = self._load_active_conv_for_write(
-                conn, ctx, conversation_id, ConversationOperation.APPEND_USER)
-            return self._append(conn, ctx, conv, inp, role=MessageRole.USER,
-                                run_id=None, status=MessageStatus.COMPLETE,
-                                idempotency_key=idempotency_key,
-                                op=ConversationOperation.APPEND_USER)[0]
+        return self.append_user_message_ex(
+            ctx, conversation_id, inp, idempotency_key=idempotency_key,
+        )[0]
 
     def append_user_message_ex(
         self,
@@ -793,9 +785,14 @@ class ConversationStore:
         inp: ConversationMessageInput,
         *,
         idempotency_key: str | None = None,
+        supervisor_ctx: MemoryActorContext | None = None,
+        lease_generation: int | None = None,
     ) -> tuple[TrustedConversationMessage, bool]:
         """Like append_user_message but also returns whether THIS call created
-        the message (False = idempotent replay of the original)."""
+        the message (False = idempotent replay of the original). The trusted
+        turn runner also supplies its supervisor context and lease generation
+        so the user write cannot race a takeover or a project revocation.
+        """
         self._check_enabled()
         if not isinstance(ctx, MemoryActorContext):
             raise MemoryDeniedError("untrusted_context",
@@ -803,6 +800,19 @@ class ConversationStore:
         with self._txn() as conn:
             conv = self._load_active_conv_for_write(
                 conn, ctx, conversation_id, ConversationOperation.APPEND_USER)
+            if supervisor_ctx is not None or lease_generation is not None:
+                if (not isinstance(supervisor_ctx, MemoryActorContext)
+                        or supervisor_ctx.principal.kind != "supervisor"
+                        or supervisor_ctx.run_id is None or lease_generation is None
+                        or supervisor_ctx.initiator != ctx.principal.id
+                        or conv.owner != ctx.principal.id
+                        or supervisor_ctx.project_id != conv.project_id
+                        or (conv.project_id is not None
+                            and self._role_of(conn, ctx.principal.id, conv.project_id) is None)):
+                    raise MemoryDeniedError("policy_denied", "invalid turn write binding")
+                self._authorize_runtime_append(
+                    conn, supervisor_ctx, conv, supervisor_ctx.run_id, lease_generation,
+                )
             return self._append(conn, ctx, conv, inp, role=MessageRole.USER,
                                 run_id=None, status=MessageStatus.COMPLETE,
                                 idempotency_key=idempotency_key,
