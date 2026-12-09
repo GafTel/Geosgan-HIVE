@@ -29,6 +29,23 @@ New memory, project and conversation ownership is bound to the configured
 credential slot. Rotating a token in the same slot preserves ownership.
 Assigning a slot to a different person grants that slot's prior role and
 data access, so provision a distinct slot for each principal. Legacy v0.9 run
-ownership remains token-digest-bound. Conversation history and model runs
-are separate API operations in this checkpoint. The ordinary run submission
-endpoint does not inject stored conversation or memory automatically.
+ownership remains token-digest-bound.
+
+When memory is enabled, the active conversation owner can send
+`POST /v1/conversations/{conversation_id}/turns` with
+`{"message":{"content":"..."}, "idempotency_key":"..."}`. The API returns
+HTTP 202 and a run ID. Use `GET /v1/runs/{run_id}` for progress and
+`GET /v1/conversations/{conversation_id}/messages` for the stored result.
+The browser workspace exposes this operation as **Run turn**. **Add note**
+stores a message without model execution.
+
+The supervisor receives bounded, framed history from before the new message.
+Specialists receive the normal collaboration transcript. A supervisor can
+still relay information in its own output, so this is not a data-loss
+prevention boundary. The turn uses the existing model policy and lease
+checks. Sending the same key and payload with the same credential returns
+the original run ID. A changed payload with that key is rejected. Stored
+assistant replies are lease-fenced and saved before the run reports success.
+Interrupted turns lack a resumable execution transcript. Review the saved
+history and run state before submitting a fresh turn. Project memory
+retrieval is separate from this endpoint.

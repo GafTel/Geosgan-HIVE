@@ -94,9 +94,12 @@
             <ul id="conversation-history" class="records"></ul>
             <button type="button" id="more-history" class="quiet" hidden>Load next messages</button>
             <form id="append-message" class="surface" hidden>
-              <label for="note">Note</label>
+              <label for="note">Message</label>
               <textarea id="note" required rows="3" maxlength="16000"></textarea>
-              <div class="actions"><button type="submit">Add note</button></div>
+              <div class="actions">
+                <button type="submit">Add note</button>
+                <button type="submit" id="run-conversation">Run turn</button>
+              </div>
             </form>
           </section>
         </div>

@@ -27,6 +27,8 @@ async def test_gui_assets_and_resource_status_are_local(tmp_path, monkeypatch):
             assert "frame-ancestors 'none'" in shell.headers["content-security-policy"]
             asset = await anonymous.get("/assets/hive.js")
             assert asset.status_code == 200
+            assert 'id="run-conversation"' in shell.text
+            assert 'runTurn ? "turns" : "messages"' in asset.text
             assert (await anonymous.get("/v1/resources")).status_code == 401
             assert (await client.get("/v1/resources")).status_code == 403
             assert (await client.get("/v1/sources")).status_code == 403

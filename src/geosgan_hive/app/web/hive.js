@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const ui = { token: "", generation: 0, view: "runs", run: null, timer: null,
-  conversation: null, cursor: 0, capabilities: null };
+  conversation: null, pendingTurn: null, cursor: 0, capabilities: null };
 const liveStates = new Set(["queued", "running"]);
 
 function announce(message = "") { byId("status").textContent = message; }
@@ -76,6 +76,7 @@ function lock() {
   ui.generation += 1;
   ui.run = null;
   ui.conversation = null;
+  ui.pendingTurn = null;
   ui.capabilities = null;
   for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
     "conversation-list", "conversation-history", "memory-list", "approval-list", "agent-list"]) {
@@ -114,6 +115,7 @@ async function selectView(view) {
   else if (view === "conversations") {
     await refreshProjects();
     await refreshConversations();
+    if (ui.conversation) await loadHistory(ui.conversation, false);
   } else if (view === "memories") {
     await refreshProjects();
     await refreshMemory();
@@ -219,6 +221,7 @@ async function refreshConversations() {
 
 async function loadHistory(conversationId, next) {
   if (!next) {
+    if (ui.conversation !== conversationId) byId("note").value = "";
     ui.conversation = conversationId;
     ui.cursor = 0;
     byId("conversation-history").replaceChildren();
@@ -312,7 +315,8 @@ async function refreshSettings() {
 function onForm(id, callback) {
   byId(id).addEventListener("submit", (event) => {
     event.preventDefault();
-    work(event.submitter, callback);
+    const submitter = event.submitter;
+    work(submitter, () => callback(submitter));
   });
 }
 
@@ -358,13 +362,29 @@ onForm("create-conversation", async () => {
   await refreshConversations();
   await loadHistory(item.conversation_id, false);
 });
-onForm("append-message", async () => {
-  const id = encodeURIComponent(ui.conversation);
-  await request(`/v1/conversations/${id}/messages`, { method: "POST", data: {
-    message: { content: byId("note").value }, idempotency_key: crypto.randomUUID()
-  } });
-  byId("note").value = "";
-  await loadHistory(ui.conversation, true);
+onForm("append-message", async (submitter) => {
+  const conversation = ui.conversation;
+  const id = encodeURIComponent(conversation);
+  const content = byId("note").value;
+  const runTurn = submitter?.id === "run-conversation";
+  let key = crypto.randomUUID();
+  if (runTurn) {
+    const pending = ui.pendingTurn;
+    if (pending?.conversation === conversation && pending.content === content) key = pending.key;
+    ui.pendingTurn = { conversation, content, key };
+  }
+  const accepted = await request(`/v1/conversations/${id}/${runTurn ? "turns" : "messages"}`, {
+    method: "POST", data: { message: { content }, idempotency_key: key }
+  });
+  if (runTurn && ui.pendingTurn?.key === key) ui.pendingTurn = null;
+  if (ui.conversation !== conversation || ui.view !== "conversations") return;
+  if (byId("note").value === content) byId("note").value = "";
+  if (runTurn) {
+    ui.run = accepted.run_id;
+    await selectView("runs");
+  } else {
+    await loadHistory(conversation, true);
+  }
 });
 onForm("create-memory", async () => {
   await request("/v1/memories", { method: "POST", data: {
