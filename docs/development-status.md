@@ -169,3 +169,9 @@ M5 to verify conversation ownership and the active supervisor lease.
 Persist the response under that lease before terminal completion. Verify
 cross-owner rejection, role integrity, duplicate submissions and cancellation
 without relaxing the existing zero-cost gate.
+
+At f6ac0ba the sweep also rejects non-positive and non-integer batch values.
+SQLite interprets a negative LIMIT as unlimited. The tested rejection leaves
+the due record available to a valid bounded sweep. The corrected M2/M7
+regression run again passed all 47 tests. Keep the GitHub write blocker and
+quota recovery limitation above when continuing.
