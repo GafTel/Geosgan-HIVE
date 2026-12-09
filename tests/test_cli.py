@@ -136,3 +136,13 @@ def test_explicit_config_environment_alias(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HIVE_CONFIG", str(tmp_path / "missing.yaml"))
     assert main(["task"]) == 2
     assert "missing.yaml" in capsys.readouterr().err
+
+
+def test_implicit_default_ignores_dotenv_config_path(tmp_path, monkeypatch, capsys, no_network):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("HIVE_CONFIG", raising=False)
+    monkeypatch.delenv("HIVE_CONFIG_PATH", raising=False)
+    monkeypatch.setattr("geosgan_hive.cli.default_state_dir", lambda: tmp_path / "state")
+    (tmp_path / ".env").write_text("HIVE_CONFIG=missing.yaml\n", encoding="utf-8")
+    assert main(["--capabilities", "--json"]) == 0
+    assert "ollama/llama3.2" in capsys.readouterr().out

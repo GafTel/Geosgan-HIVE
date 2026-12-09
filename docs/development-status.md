@@ -38,7 +38,7 @@ byte quotas and source visibility. Fifty-five focused tests passed, including
 the M6 tests and existing project permission tests. See
 [persistent-memory-engine-m6.md](persistent-memory-engine-m6.md).
 
-## Checkpoint 3 — individual memory privacy
+## Checkpoint 3 — individual memory privacy (a6bfc0e)
 
 The stacked branch `feat/memory-privacy` implements bounded scoped transfer,
 operator-only atomic import with digest replay protection, and opt-in
@@ -48,13 +48,30 @@ M2/M3/M5/M6/M7 regression run passed 110 tests. Complete project-wide deletion,
 derived-summary privacy propagation and the public API are pending. See
 [persistent-memory-engine-m7.md](persistent-memory-engine-m7.md).
 
-## Remaining work
+## Checkpoint 4 — scoped memory and project API
+
+`feat/scoped-memory-api` adds authenticated, opt-in project, conversation and
+memory routes, plus CLI startup for the loopback server. Token slot identity
+persists across credential rotations. The installed default ignores an
+ambient working-directory dotenv configuration unless explicitly configured.
+The four targeted API tests and 13 CLI/privacy tests passed locally. The
+parser-worker assertion fix from 0297d54 is included here.
+See [persistent-memory-engine-m8.md](persistent-memory-engine-m8.md).
+
+## Remote write blocker
+
+GitHub denied the Git push to `release/v0.10-memory` with HTTP 403. The
+connector also returned HTTP 403 for creating that development branch.
+The environment identified an installation selection change as the recovery
+path. Local branches and commits remain available while awaiting renewed
+write access. Draft PRs and new GitHub CI runs have not been created.
+
 
 1. M7 follow-through. Add an explicit project/conversation disposal workflow
    and derived-summary propagation. Verify restore and backup boundaries.
-2. M8/M9. Add scoped API routes on the existing local API and authorization
-   model. Verify project/conversation isolation, credential rotation and zero-cost
-   dispatch. Complete security, migration and packaging evidence for v0.10.
+2. M8/M9 follow-through. Wire durable conversation turns to normal model runs
+   with trusted ownership, idempotency, cancellation and context budgets.
+   Complete security, migration and packaging evidence for v0.10.
 3. v0.11. Build the lightweight, authenticated loopback browser GUI against the
    API. Verify accessible workflows for projects, conversations, memory,
    approvals, documents, progress, cancellation and recovery.

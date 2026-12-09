@@ -54,6 +54,7 @@ class ApiRuntime:
     sandbox: Any = None
     #: offline-test hook: agent name -> scripted LLM (FakeLLM). None in prod.
     llm_factory: Callable[[str], Any] | None = None
+    run_gateway_factory: Callable[[], Any] | None = None
     authenticator: Authenticator | None = None
     rate_limiter: RateLimiter | None = None
     _executor: ThreadPoolExecutor | None = None
@@ -145,6 +146,7 @@ class ApiRuntime:
 
     def _execute_run(self, run_id: str, task: str, agent: str | None,
                      cancel_ev: threading.Event) -> None:
+        from ..cloud_profiles import LocalOllamaAdapter
         from ..factory import build_team
 
         # M7-B: queued-run cancellation — a cancel that arrived before the run
@@ -160,9 +162,11 @@ class ApiRuntime:
                 pass
             return
         try:
+            gateway = self.run_gateway_factory() if self.run_gateway_factory else self.llm_gateway
             supervisor, agents = build_team(
-                self.hive_config, self.llm_gateway, self.tracker,
-                checkpoint_store=self.store)
+                self.hive_config, gateway, self.tracker, checkpoint_store=self.store,
+                cloud_adapter=LocalOllamaAdapter() if self.hive_config.cloud is not None else None,
+            )
             if self.llm_factory is not None:  # offline test/demo hook
                 supervisor.llm = self.llm_factory("supervisor")
                 for name, a in agents.items():

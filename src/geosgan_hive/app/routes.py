@@ -124,6 +124,11 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             raise HTTPException(status_code=404, detail=error_body(404))
         return run_id
 
+    if cfg.memory_enabled:
+        from .memory_routes import register_memory_routes
+
+        register_memory_routes(app, rt, get_auth, get_operator)
+
     # ---- health / readiness / capabilities --------------------------------------
     @app.get("/v1/health")
     def health():
@@ -149,6 +154,7 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             "tools_enabled": list(hc.tools.enabled) if hc.tools else [],
             "apis_enabled": list(hc.apis.enabled) if hc.apis else [],
             "documents_enabled": bool(hc.documents and hc.documents.enabled),
+            "memory_enabled": cfg.memory_enabled,
             "mcp": {"configured": bool(hc.mcp and hc.mcp.enabled),
                     "production_dispatch": False,  # blocked in this release
                     "arbitrary_stdio": False},

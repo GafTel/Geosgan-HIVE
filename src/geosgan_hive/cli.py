@@ -231,6 +231,13 @@ def main(argv: list[str] | None = None) -> int:
                              "providers, zero-cost mode, outbound mode, document deps/"
                              "formats, platform support, workspace, limits; no secrets) "
                              "and exit")
+    parser.add_argument("--serve", action="store_true", help="Run the authenticated loopback API")
+    parser.add_argument("--port", type=int, default=8377, help="Local API port")
+    parser.add_argument("--enable-memory", action="store_true", help="Enable local memory API")
+    parser.add_argument("--enable-consolidation", action="store_true",
+                        help="Allow operator-reviewed memory consolidation")
+    parser.add_argument("--enable-sensitive-notes", action="store_true",
+                        help="Allow explicitly consented plaintext personal notes")
     parser.add_argument("--offline-demo", action="store_true",
                         help="Run a scripted collaboration demo without a model server")
     args = parser.parse_args(argv)
@@ -244,8 +251,15 @@ def main(argv: list[str] | None = None) -> int:
         or args.route or args.routing_decisions or args.cloud_evidence
         or args.sources or args.source_id or args.source_excerpt
         or args.start_run or args.doc_read or args.doc_prepare or args.doc_status
-        or args.doc_publish or args.capabilities
+        or args.doc_publish or args.capabilities or args.serve
     )
+    if (args.enable_memory or args.enable_consolidation or args.enable_sensitive_notes) \
+            and not args.serve:
+        parser.error("memory API options require --serve")
+    if (args.enable_consolidation or args.enable_sensitive_notes) and not args.enable_memory:
+        parser.error("--enable-consolidation and --enable-sensitive-notes require --enable-memory")
+    if args.serve and args.task is not None:
+        parser.error("--serve does not accept a positional task")
     if args.offline_demo:
         if management or args.task is not None:
             parser.error("--offline-demo runs a fixed scenario and accepts no task or operation")
@@ -258,7 +272,9 @@ def main(argv: list[str] | None = None) -> int:
                      "(--list-suspended/--show/--resume/--cancel-run/--recovery-worker/"
                      "--pending-approvals/--tool-executions/...)")
 
-    settings = Settings()
+    settings = Settings(_env_file=None)
+    if args.agents_config or settings.config_path:
+        settings = Settings()
     config_path = Path(args.agents_config) if args.agents_config else settings.config_path
     usage_log = Path(args.usage_log) if args.usage_log else settings.usage_log
     try:
@@ -443,16 +459,46 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
         tracker = UsageTracker(sink=usage_log)
-        gateway = ModelGateway(
-            tracker=tracker,
-            retry_policy=RetryPolicy(
-                max_attempts=settings.retry_max_attempts,
-                base_delay_seconds=settings.retry_base_delay_seconds,
-                max_delay_seconds=settings.retry_max_delay_seconds,
-            ),
-            default_timeout_seconds=settings.default_timeout_seconds,
-            environ={} if config_path is None else None,
-        )
+        def new_gateway():
+            return ModelGateway(
+                tracker=tracker,
+                retry_policy=RetryPolicy(
+                    max_attempts=settings.retry_max_attempts,
+                    base_delay_seconds=settings.retry_base_delay_seconds,
+                    max_delay_seconds=settings.retry_max_delay_seconds,
+                ),
+                default_timeout_seconds=settings.default_timeout_seconds,
+                environ={} if config_path is None else None,
+            )
+
+        if args.serve:
+            from .app import ApiExtraMissingError, check_api_deps, serve
+
+            try:
+                check_api_deps()
+                from .app.config import ApiServerConfig
+                from .app.runtime import ApiRuntime
+
+                server = ApiServerConfig(
+                    port=args.port, memory_enabled=args.enable_memory,
+                    memory_consolidation_enabled=args.enable_consolidation,
+                    sensitive_notes_enabled=args.enable_sensitive_notes,
+                )
+                assert store is not None
+                runtime = ApiRuntime(hive_config=config, store=store, llm_gateway=new_gateway(),
+                                     server_config=server, tracker=tracker,
+                                     run_gateway_factory=new_gateway)
+                serve(runtime)
+            except (ApiExtraMissingError, ValueError):
+                print(
+                    "Unable to start the local API. Install the api extra, configure distinct "
+                    "random bearer tokens, and check the loopback port.",
+                    file=sys.stderr,
+                )
+                return 2
+            return 0
+
+        gateway = new_gateway()
         # Phase 4: a cloud block must always run with the zero-cost gate wired.
         # The only production adapter today is local Ollama inference (cost 0.0,
         # loopback-only); live cloud providers stay fail-closed blocked because
