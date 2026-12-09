@@ -28,7 +28,7 @@ before any owner-authorized merge or publication.
   installations and all 17 installed offline demos passed. The full installed
   test run was started against the built wheel. Follow CI for platform evidence.
 
-## Checkpoint 2 — consolidation
+## Checkpoint 2 — consolidation (a8a29a5)
 
 The stacked branch `feat/memory-consolidation` implements operator-reviewed,
 opt-in consolidation, with a matching review digest required in the atomic
@@ -38,12 +38,20 @@ byte quotas and source visibility. Fifty-five focused tests passed, including
 the M6 tests and existing project permission tests. See
 [persistent-memory-engine-m6.md](persistent-memory-engine-m6.md).
 
+## Checkpoint 3 — individual memory privacy
+
+The stacked branch `feat/memory-privacy` implements bounded scoped transfer,
+operator-only atomic import with digest replay protection, and opt-in
+owner-only sensitive notes with explicit plaintext consent and expiry purge.
+It tightened pre-filtered project listing and retrieval isolation. A targeted
+M2/M3/M5/M6/M7 regression run passed 110 tests. Complete project-wide deletion,
+derived-summary privacy propagation and the public API are pending. See
+[persistent-memory-engine-m7.md](persistent-memory-engine-m7.md).
+
 ## Remaining work
 
-1. M7 privacy. Add scoped management, consent, retention, bounded export/import,
-   deletion semantics and backup/WAL documentation. Evaluate vetted local
-   encryption and OS-managed keys alongside encrypted-volume deployment. Treat
-   plaintext backups and exports as separate protection boundaries.
+1. M7 follow-through. Add an explicit project/conversation disposal workflow
+   and derived-summary propagation. Verify restore and backup boundaries.
 2. M8/M9. Add scoped API routes on the existing local API and authorization
    model. Verify project/conversation isolation, credential rotation and zero-cost
    dispatch. Complete security, migration and packaging evidence for v0.10.

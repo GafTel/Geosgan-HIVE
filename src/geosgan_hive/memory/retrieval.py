@@ -138,8 +138,12 @@ class RetrievalScope(BaseModel):
         pid = project_id if project_id is not None else ctx.project_id
         if pid == "global":
             pid = None
+        run_role = ctx.role.value in ("agent", "supervisor")
+        bound = None if ctx.project_id == "global" else ctx.project_id
+        if run_role and pid != bound:
+            raise MemoryDeniedError("policy_denied", "project differs from trusted run scope")
         any_owner = (ctx.role.value == "operator"
-                     or (pid is not None and ctx.in_run_scope))
+                     or (run_role and pid is not None and ctx.in_run_scope))
         token = _SCOPE_OK.set(True)
         try:
             return cls(principal_id=ctx.principal.id, project_id=pid,
@@ -372,10 +376,13 @@ def _authz_where(scope: RetrievalScope, now_iso: str, *, operator: bool,
     else:
         where = "(m.project_id = :proj)"
         params["proj"] = scope.project_id
+        if not scope.any_owner:
+            where += " AND m.owner = :pid"
     where += (" AND m.state = 'active' AND m.retrievable = 1"
               " AND (m.expires_at IS NULL OR m.expires_at > :now)")
+    where += " AND m.sensitivity = 'internal'"
     if not operator:
-        where += " AND m.sensitivity = 'internal'"
+        where += " AND m.memory_type != 'procedural'"
     if types:
         marks = ",".join(f":t{i}" for i in range(len(types)))
         for i, mt in enumerate(types):

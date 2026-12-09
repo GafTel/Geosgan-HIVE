@@ -32,6 +32,8 @@ Design rules:
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
@@ -46,14 +48,17 @@ from .. import checkpoints
 from ..checkpoints import SCHEMA_VERSION, CheckpointStore
 from ..tool_gateway import _SECRET_PATTERNS  # reuse the existing secret shapes
 from .audit import MemoryAuditOutcome, build_audit_event
+from .consent import SensitiveNoteRequest
 from .consolidation import ConsolidationRequest
 from .context import MemoryActorContext
 from .contracts import (
     MAX_CONTENT_BYTES,
+    MEMORY_ID_PATTERN,
     MemoryContractError,
     MemoryOrigin,
     MemoryRecordInput,
     MemoryType,
+    Principal,
     RetentionPolicy,
     Sensitivity,
     Trust,
@@ -70,6 +75,7 @@ from .lifecycle import (
 )
 from .policy import MemoryPermission, MemoryPolicy, Role
 from .projects import ProjectSettings, ProjectStatus, project_from_fields
+from .transfer import MAX_TRANSFER_BYTES, MAX_TRANSFER_RECORDS, MemoryTransfer, TransferRecord
 
 
 class MemoryError(RuntimeError):
@@ -151,6 +157,7 @@ class MemoryStore:
         limits: MemoryLimits | None = None,
         require_fts: bool | None = None,
         consolidation_enabled: bool = False,
+        sensitive_enabled: bool = False,
     ) -> None:
         self._clock = clock
         self._limits = limits or MemoryLimits()
@@ -159,6 +166,7 @@ class MemoryStore:
         self._lock = threading.RLock()
         self.enabled = bool(enabled)
         self._consolidation_enabled = consolidation_enabled
+        self._sensitive_enabled = sensitive_enabled
         if store is not None and path is not None:
             raise ValueError("pass either path or store, not both")
         if store is not None:
@@ -529,6 +537,8 @@ class MemoryStore:
                 raise MemoryValidationError("invalid memory input") from e
         if not isinstance(inp, MemoryRecordInput):
             raise MemoryValidationError("inp must be MemoryRecordInput or dict")
+        if inp.sensitivity is not Sensitivity.INTERNAL:
+            raise MemoryValidationError("sensitive notes require the consent operation")
         if inp.content and _contains_secret(inp.content):
             with self._txn() as conn:
                 self._audit(conn, ctx, MemoryPermission.CREATE,
@@ -564,16 +574,175 @@ class MemoryStore:
                 self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.DENIED,
                             "quota_exceeded")
                 raise
-            conn.execute(_INSERT_SQL, self._record_values(rec))
-            self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
-                                    content_bytes=content_bytes, records=1)
-            self._insert_revision(conn, rec)
-            if rec.retrievable:
-                self._fts_insert(conn, rec.memory_id, rec.content)
-            self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.ALLOWED,
-                        "created", memory_id=rec.memory_id,
-                        integrity_sha256=rec.integrity_sha256)
+            self._insert_record(conn, ctx, rec, content_bytes, MemoryPermission.CREATE)
         return rec
+
+    def _insert_record(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext, rec: TrustedMemoryRecord,
+        content_bytes: int, operation: MemoryPermission,
+    ) -> None:
+        conn.execute(_INSERT_SQL, self._record_values(rec))
+        self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                content_bytes=content_bytes, records=1)
+        self._insert_revision(conn, rec, changed_by=ctx.principal.id)
+        if rec.retrievable:
+            self._fts_insert(conn, rec.memory_id, rec.content)
+        self._audit(conn, ctx, operation, MemoryAuditOutcome.ALLOWED, "created",
+                    memory_id=rec.memory_id, integrity_sha256=rec.integrity_sha256)
+
+    def create_sensitive(
+        self, ctx: MemoryActorContext, request: SensitiveNoteRequest,
+    ) -> TrustedMemoryRecord:
+        """Store an explicitly consented personal note outside retrieval and exports."""
+        self._check_enabled()
+        if not self._sensitive_enabled:
+            raise MemoryDisabledError("sensitive storage requires explicit opt-in")
+        if not isinstance(ctx, MemoryActorContext) or ctx.role not in (Role.CLIENT, Role.OPERATOR):
+            raise MemoryDeniedError("policy_denied", "sensitive notes require a human principal")
+        request = SensitiveNoteRequest.model_validate(request.model_dump())
+        if _contains_secret(request.content):
+            raise MemoryValidationError("credential-shaped content is refused")
+        content_bytes = len(request.content.encode())
+        if content_bytes > self._limits.max_content_bytes:
+            raise MemoryQuotaError("per-record byte limit reached")
+        inp = MemoryRecordInput(
+            memory_type=MemoryType.SEMANTIC, content=request.content,
+            retention=RetentionPolicy.EXPIRING, expires_in_seconds=request.ttl_seconds,
+            provenance={"consent": request.consent},
+        )
+        with self._txn() as conn:
+            self._authorize(conn, ctx, MemoryPermission.CREATE)
+            self._enforce_limits(conn, ctx.principal.id, None, content_bytes)
+            initial = mint_trusted_record(
+                actor=ctx.principal, inp=inp, now=self._now(),
+                origin=MemoryOrigin.USER, trust=Trust.USER_PROVIDED, retrievable=False,
+            )
+            fields = initial.model_dump(mode="json")
+            fields["sensitivity"] = Sensitivity.SENSITIVE.value
+            fields["integrity_sha256"] = _recompute(fields)
+            rec = _record_from_fields(fields)
+            self._insert_record(conn, ctx, rec, content_bytes, MemoryPermission.CREATE)
+            return rec
+
+    def inspect_sensitive(
+        self, ctx: MemoryActorContext, memory_id: str,
+    ) -> TrustedMemoryRecord | None:
+        """Explicit owner-only read. An expired note is logically purged."""
+        self._check_enabled()
+        if not self._sensitive_enabled:
+            raise MemoryDisabledError("sensitive storage requires explicit opt-in")
+        if not isinstance(ctx, MemoryActorContext) or ctx.role not in (Role.CLIENT, Role.OPERATOR):
+            return None
+        with self._txn() as conn:
+            try:
+                rec = self._load_record(conn, memory_id)
+            except MemoryNotFoundError:
+                return None
+            if (rec.owner != ctx.principal.id or rec.sensitivity is not Sensitivity.SENSITIVE
+                    or rec.state is not LifecycleState.ACTIVE):
+                return None
+            self._authorize(conn, ctx, MemoryPermission.READ, record=rec)
+            if self._is_expired(rec):
+                self._apply_expiry(conn, ctx, rec)
+                return None
+            self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.ALLOWED, "ok",
+                        memory_id=rec.memory_id, integrity_sha256=rec.integrity_sha256)
+            return rec
+
+    def export_records(self, ctx: MemoryActorContext, memory_ids: tuple[str, ...]) -> bytes:
+        """Export explicitly selected records in an atomic authorization snapshot."""
+        self._check_enabled()
+        if (not 1 <= len(memory_ids) <= MAX_TRANSFER_RECORDS
+                or len(set(memory_ids)) != len(memory_ids)
+                or any(not isinstance(i, str) or not MEMORY_ID_PATTERN.fullmatch(i)
+                       for i in memory_ids)):
+            raise MemoryValidationError("invalid transfer record selection")
+        with self._txn() as conn:
+            exported = []
+            for memory_id in memory_ids:
+                rec = self._load_record(conn, memory_id)
+                self._authorize(conn, ctx, MemoryPermission.EXPORT, record=rec)
+                if (rec.state is not LifecycleState.ACTIVE or self._is_expired(rec)
+                        or rec.sensitivity is not Sensitivity.INTERNAL or not rec.retrievable
+                        or rec.memory_type is MemoryType.PROCEDURAL or rec.content is None
+                        or _contains_secret(rec.content)):
+                    raise MemoryDeniedError("not_retrievable", "record is not export-eligible")
+                exported.append(TransferRecord(
+                    content=rec.content, memory_type=rec.memory_type, retention=rec.retention,
+                    expires_at=rec.expires_at, source_digest=rec.integrity_sha256,
+                ))
+                self._audit(conn, ctx, MemoryPermission.EXPORT, MemoryAuditOutcome.ALLOWED,
+                            "exported", memory_id=memory_id, integrity_sha256=rec.integrity_sha256)
+            bundle = MemoryTransfer(records=exported).model_dump_json().encode()
+            if len(bundle) > MAX_TRANSFER_BYTES:
+                raise MemoryValidationError("transfer exceeds the byte limit")
+            return bundle
+
+    def import_records(
+        self, ctx: MemoryActorContext, data: bytes, *, owner: Principal,
+        project_id: str | None = None,
+    ) -> tuple[str, ...]:
+        """Import data as unverified, under an explicitly authorized destination."""
+        self._check_enabled()
+        if not isinstance(ctx, MemoryActorContext) or ctx.role is not Role.OPERATOR:
+            raise MemoryDeniedError("policy_denied", "import is operator-only")
+        if not isinstance(owner, Principal) or owner.kind not in ("operator", "user", "client"):
+            raise MemoryValidationError("invalid import destination principal")
+        if not isinstance(data, bytes) or len(data) > MAX_TRANSFER_BYTES:
+            raise MemoryValidationError("invalid transfer size")
+        try:
+            bundle = MemoryTransfer.model_validate_json(data)
+        except ValidationError as exc:
+            raise MemoryValidationError("invalid transfer document") from exc
+        canonical = _canonical(bundle.model_dump(mode="json")).encode()
+        transfer_digest = hashlib.sha256(canonical).hexdigest()
+        key_digest = hashlib.sha256(_canonical([owner.id, project_id, transfer_digest]).encode())
+        key = f"memory_import:{key_digest.hexdigest()}"
+        with self._txn() as conn:
+            self._authorize(conn, ctx, MemoryPermission.IMPORT, project_id=project_id)
+            if project_id not in (None, "global"):
+                row = conn.execute(
+                    "SELECT p.* FROM projects p JOIN project_members m "
+                    "ON p.project_id=m.project_id WHERE p.project_id=? AND m.principal_id=? "
+                    "AND m.role IN ('owner','member')", (project_id, owner.id),
+                ).fetchone()
+                if row is None:
+                    raise MemoryDeniedError("policy_denied", "import destination is unavailable")
+                project = project_from_fields(dict(row))
+                settings = ProjectSettings.model_validate_json(project.settings_json)
+                if project.status is not ProjectStatus.ACTIVE or not settings.memory_enabled:
+                    raise MemoryDeniedError("policy_denied", "import destination is unavailable")
+            prior = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            if prior is not None:
+                return tuple(json.loads(prior["value"]))
+            now = self._now()
+            created = []
+            for item in bundle.records:
+                content_bytes = len(item.content.encode())
+                if content_bytes > self._limits.max_content_bytes:
+                    raise MemoryQuotaError("per-record byte limit reached")
+                if _contains_secret(item.content):
+                    raise MemoryValidationError("credential-shaped content is refused")
+                seconds = (math.floor((item.expires_at - now).total_seconds())
+                           if item.expires_at is not None else None)
+                try:
+                    inp = MemoryRecordInput(
+                        memory_type=item.memory_type, content=item.content, project_id=project_id,
+                        retention=item.retention, expires_in_seconds=seconds,
+                        provenance={"transfer_sha256": transfer_digest,
+                                    "source_digest": item.source_digest},
+                    )
+                except ValidationError as exc:
+                    raise MemoryValidationError("invalid or expired transfer record") from exc
+                rec = mint_trusted_record(
+                    actor=owner, inp=inp, now=now, origin=MemoryOrigin.USER,
+                    trust=Trust.UNVERIFIED, retrievable=True,
+                )
+                self._enforce_limits(conn, rec.owner, rec.project_id, content_bytes)
+                self._insert_record(conn, ctx, rec, content_bytes, MemoryPermission.IMPORT)
+                created.append(rec.memory_id)
+            conn.execute("INSERT INTO meta(key,value) VALUES (?,?)", (key, _canonical(created)))
+            return tuple(created)
 
     def _source_accessible(self, conn: sqlite3.Connection, source_id: str,
                            ctx: MemoryActorContext) -> bool:
@@ -631,9 +800,18 @@ class MemoryStore:
         if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
                 and self._is_expired(rec):
             rec = self._apply_expiry(conn, ctx, rec)
+        if rec.sensitivity is Sensitivity.SENSITIVE:
+            return None
+        if ctx.role in (Role.AGENT, Role.SUPERVISOR):
+            run_project = None if ctx.project_id == "global" else ctx.project_id
+            record_project = None if rec.project_id == "global" else rec.project_id
+            if (run_project != record_project
+                    or (run_project is None and rec.owner != ctx.initiator)):
+                return None
         d = self._policy.allows(
             ctx.role, ctx.principal, MemoryPermission.READ, record=rec,
             in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+            initiator=ctx.initiator,
         )
         if not d.allow:
             self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.DENIED,
@@ -653,13 +831,18 @@ class MemoryStore:
         fields = rec.model_dump(mode="json")
         fields["state"] = LifecycleState.EXPIRED.value
         fields["retrievable"] = False
+        sensitive = rec.sensitivity is Sensitivity.SENSITIVE
+        if sensitive:
+            fields["content"] = None
         new = prepare_update(fields, expected_revision=rec.revision, updated_at=self._now_iso())
-        new["state"] = LifecycleState.EXPIRED.value
-        new["retrievable"] = False
-        new["integrity_sha256"] = _recompute(new)
         self._write_record(conn, new)
         self._fts_delete(conn, rec.memory_id)
-        self._insert_revision(conn, _record_from_fields(new))
+        if sensitive:
+            conn.execute("DELETE FROM memory_revisions WHERE memory_id=?", (rec.memory_id,))
+            self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                    content_bytes=-len((rec.content or "").encode()), records=0)
+        else:
+            self._insert_revision(conn, _record_from_fields(new))
         self._audit(conn, ctx, MemoryPermission.READ, MemoryAuditOutcome.ALLOWED,
                     "expired", memory_id=rec.memory_id, integrity_sha256=new["integrity_sha256"])
         return _record_from_fields(new)
@@ -873,6 +1056,11 @@ class MemoryStore:
                 if "transition" in str(e):
                     raise MemoryValidationError(str(e)) from e
                 raise MemoryConflictError(str(e)) from e
+            if rec.sensitivity is Sensitivity.SENSITIVE:
+                if target is LifecycleState.ARCHIVED:
+                    raise MemoryValidationError("sensitive notes cannot be archived")
+                if target is LifecycleState.EXPIRED:
+                    return self._apply_expiry(conn, ctx, rec)
             if target is LifecycleState.DELETED:
                 old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
                 self._fts_delete(conn, memory_id)
@@ -923,18 +1111,7 @@ class MemoryStore:
                 self._authorize(conn, ctx, MemoryPermission.ARCHIVE, record=rec,
                                 reason_code="sweep")
                 validate_transition(rec.state, LifecycleState.EXPIRED)
-                fields = rec.model_dump(mode="json")
-                new = prepare_update(fields, expected_revision=rec.revision,
-                                     updated_at=self._now_iso())
-                new["state"] = LifecycleState.EXPIRED.value
-                new["retrievable"] = False
-                new["integrity_sha256"] = _recompute(new)
-                self._write_record(conn, new)
-                self._fts_delete(conn, rec.memory_id)
-                self._insert_revision(conn, _record_from_fields(new))
-                self._audit(conn, ctx, MemoryPermission.ARCHIVE, MemoryAuditOutcome.ALLOWED,
-                            "expired", memory_id=rec.memory_id,
-                            integrity_sha256=new["integrity_sha256"])
+                self._apply_expiry(conn, ctx, rec)
                 swept += 1
         return swept
 
@@ -954,39 +1131,28 @@ class MemoryStore:
         limit = max(1, min(limit, self._limits.max_list))
         offset = max(0, offset)
         now_iso = self._now_iso()
+        run_actor = ctx.role in (Role.AGENT, Role.SUPERVISOR)
+        if run_actor and project_id != ctx.project_id:
+            return []
         with self._txn() as conn:
-            if project_id is None:
-                d = self._policy.allows(
-                    ctx.role, ctx.principal, MemoryPermission.SEARCH,
-                    in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
-                )
-                if not d.allow:
-                    self._audit(conn, ctx, MemoryPermission.SEARCH,
-                                MemoryAuditOutcome.DENIED, "policy_denied", detail=d.reason[:512])
-                    return []
-                rows = conn.execute(
-                    "SELECT * FROM memories WHERE owner=? AND (project_id IS NULL OR "
-                    "project_id='global') AND state='active' AND retrievable=1 AND "
-                    "(expires_at IS NULL OR expires_at > ?) ORDER BY memory_id "
-                    "LIMIT ? OFFSET ?",
-                    (ctx.principal.id, now_iso, limit, offset),
-                ).fetchall()
-            else:
-                d = self._policy.allows(
-                    ctx.role, ctx.principal, MemoryPermission.SEARCH, project_id=project_id,
-                    in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
-                )
-                if not d.allow:
-                    self._audit(conn, ctx, MemoryPermission.SEARCH,
-                                MemoryAuditOutcome.DENIED, "policy_denied",
-                                detail=d.reason[:512])
-                    return []
-                rows = conn.execute(
-                    "SELECT * FROM memories WHERE project_id=? AND state='active' AND "
-                    "retrievable=1 AND (expires_at IS NULL OR expires_at > ?) "
-                    "ORDER BY memory_id LIMIT ? OFFSET ?",
-                    (project_id, now_iso, limit, offset),
-                ).fetchall()
+            decision = self._policy.allows(
+                ctx.role, ctx.principal, MemoryPermission.SEARCH, project_id=project_id,
+                in_run_scope=ctx.in_run_scope, project_role_fn=ctx.project_role_fn,
+                initiator=ctx.initiator,
+            )
+            if not decision.allow:
+                self._audit(conn, ctx, MemoryPermission.SEARCH, MemoryAuditOutcome.DENIED,
+                            "policy_denied", detail=decision.reason[:512])
+                return []
+            rows = conn.execute(
+                "SELECT * FROM memories WHERE "
+                "((? IS NULL AND (project_id IS NULL OR project_id='global')) OR project_id=?) "
+                "AND (? OR owner=?) AND (? OR memory_type!='procedural') "
+                "AND sensitivity='internal' AND state='active' AND retrievable=1 "
+                "AND (expires_at IS NULL OR expires_at>?) ORDER BY memory_id LIMIT ? OFFSET ?",
+                (project_id, project_id, project_id is not None and ctx.role is not Role.CLIENT,
+                 ctx.principal.id, ctx.role is Role.OPERATOR, now_iso, limit, offset),
+            ).fetchall()
             out = []
             for row in rows:
                 try:
