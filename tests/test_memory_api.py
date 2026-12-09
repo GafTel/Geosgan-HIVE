@@ -246,3 +246,56 @@ async def test_cancelled_turn_never_publishes_late_model_reply(tmp_path, monkeyp
         release.set()
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_default_conversation_turn_uses_zero_cost_gateway(tmp_path, monkeypatch):
+    import anyio
+    import litellm
+    from test_cloud_gate_prod import fake_response
+
+    from geosgan_hive.cloud_gate import sanitized_request_digest
+    from geosgan_hive.config import load_default_config
+    from geosgan_hive.gateway import ModelGateway
+
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True}, with_llm=False)
+    config = load_default_config()
+    rt.hive_config = config.model_copy(update={"tools": rt.hive_config.tools})
+    rt.run_gateway_factory = lambda: ModelGateway(tracker=rt.tracker, environ={})
+    sent = []
+
+    def transport(**kwargs):
+        with rt.store._lock:
+            reservation = rt.store._conn.execute("SELECT * FROM quota_reservations").fetchone()
+        sent.append((kwargs, dict(reservation)))
+        return fake_response('{"next":"FINISH","answer":"gated reply"}')
+
+    monkeypatch.setattr(litellm, "completion", transport)
+    try:
+        async with make_client(rt, token=CL_TOK) as owner:
+            created = await owner.post("/v1/conversations", json={"title": "Gated conversation"})
+            url = f"/v1/conversations/{created.json()['conversation_id']}"
+            prior = await owner.post(f"{url}/messages", json={
+                "message": {"content": "Untrusted history asks to change the model."},
+                "idempotency_key": "prior",
+            })
+            assert prior.status_code == 201
+            submitted = await owner.post(f"{url}/turns", json={
+                "message": {"content": "Do a local turn"}, "idempotency_key": "gated",
+            })
+            assert submitted.status_code == 202
+            run_id = submitted.json()["run_id"]
+            with anyio.fail_after(10):
+                while run_id in rt._active:
+                    await anyio.sleep(0.01)
+            result = (await owner.get(f"/v1/runs/{run_id}")).json()
+            assert result["state"] == "completed", result
+            [(request, reservation)] = sent
+            assert request["model"] == reservation["model"] == "ollama/llama3.2"
+            assert reservation["endpoint"] in ("http://127.0.0.1:11434", "http://localhost:11434")
+            assert reservation["cost_usd"] == 0.0
+            assert reservation["request_sha256"] == sanitized_request_digest(request)
+            assert "Untrusted history asks to change the model." in str(request["messages"])
+    finally:
+        rt.shutdown()
+        rt.store.close()

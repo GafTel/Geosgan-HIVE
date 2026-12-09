@@ -9,7 +9,7 @@ boundary.
 | Priority | Threat and impact | Existing control and residual risk |
 | --- | --- | --- |
 | P0 | A model requests a paid provider, retries excessively or races reservations | The zero-cost gate restricts default inference to approved loopback Ollama and uses durable quota reservations. Keep provider qualification fail-closed. |
-| P0 | A client crosses project or run boundaries, or a stale worker commits | Trusted actor binding, membership checks and SQLite revision or lease fencing. Exercise revocation, retries and cancellation before enabling conversational inference. |
+| P0 | A client crosses project or run boundaries, or a stale worker commits | Trusted actor binding, membership checks and SQLite revision or lease fencing. Conversation turns verify the active owner and lease, and cancellation fences late replies. Membership changes during a turn and crash recovery still need end-to-end coverage. |
 | P1 | Document, webpage, tool output or stored message induces unauthorized actions | Untrusted framing, structured inputs, tool allowlists and independent approvals. Framing is defense in depth and models can still follow misleading data. |
 | P1 | Filesystem writes, credential theft or data exfiltration | Tool authorization, bounded staging, Linux fd verification and allowlisted outbound transport. Local state and backups may contain plaintext. |
 | P1 | A compromised parser or dependency gains execution | Pinned dependency resolution and resource-limited parser workers. Those workers do not supply a complete OS sandbox. Production MCP dispatch remains disabled. |
@@ -32,11 +32,11 @@ measurements before making compatibility claims.
 
 | Boundary | Regression evidence | Remaining validation |
 | --- | --- | --- |
-| Provider selection, quota and fallback | `test_cloud_gate_prod.py`, `test_quota_engine.py`, `test_routing_gate.py` | Re-run the exact installed suite and prove that the normal conversational run path uses the same gateway. |
+| Provider selection, quota and fallback | `test_cloud_gate_prod.py`, `test_quota_engine.py`, `test_routing_gate.py` | A default conversation turn uses the real gateway and a mocked final transport. It creates a zero-cost reservation bound to the exact Ollama request before dispatch. Real provider behavior needs separate authorized evidence. |
 | Stored or indirect prompt injection | `test_memory_m5.py`, `test_web_retrieval.py`, `test_parser_isolation.py` | Verify each new ingestion route and confirm model text cannot alter tool or provider grants. |
-| API identity and run lifecycle | `test_memory_api.py`, `test_app_api.py`, `test_run_admission.py` | Exercise conversation retries, cancellation and terminal writes at model-run boundaries. |
+| API identity and run lifecycle | `test_memory_api.py`, `test_app_api.py`, `test_run_admission.py` | API tests cover replay, cross-owner denial, and late responses after cancellation. Independently validate process interruption and cross-platform behavior. |
 | File and external access | `test_sandbox.py`, `test_tool_gateway.py`, `test_outbound.py` | Verify platform capability checks before expanding tool availability. |
-| Retention and sensitive content | `test_memory_m2.py`, `test_memory_m7.py` | Review derived copy provenance and backup retention before making deletion claims. |
+| Retention and sensitive content | `test_memory_m2.py`, `test_memory_m7.py` | Forgetting removes live content, free-text provenance and source pointers. Consolidation edits preserve lineage and inherited expiry. Propagation to separate derived copies and backup retention remain open. |
 
 Existing security events record bounded identifiers and reason codes. SQLite
 audit rows can be modified by a compromised trusted host account. Evaluate
