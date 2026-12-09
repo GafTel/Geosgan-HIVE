@@ -52,6 +52,7 @@ class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     memory_enabled: bool = False          # project-scoped memory opt-in
+    consolidation_enabled: bool = False
     max_memories: int = Field(default=10_000, ge=1, le=1_000_000)
     max_memory_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=2**31 - 1)
     retention_days: int | None = Field(default=None, ge=1, le=3650)

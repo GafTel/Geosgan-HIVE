@@ -1,0 +1,182 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
+from geosgan_hive.checkpoints import CheckpointStore
+from geosgan_hive.memory import (
+    LifecycleState,
+    MemoryActorContext,
+    MemoryOrigin,
+    Principal,
+    ProjectRecordInput,
+    ProjectSettings,
+    ProjectStore,
+    Trust,
+)
+from geosgan_hive.memory.consolidation import ConsolidationRequest
+from geosgan_hive.memory.store import (
+    MemoryConflictError,
+    MemoryDeniedError,
+    MemoryDisabledError,
+    MemoryLimits,
+    MemoryQuotaError,
+    MemoryStore,
+    MemoryValidationError,
+)
+
+OPERATOR = MemoryActorContext.for_principal(Principal(kind="operator", name="local"))
+OWNER = MemoryActorContext.for_principal(Principal(kind="user", name="owner"))
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    store = CheckpointStore(str(tmp_path / "memory.db"))
+    yield store
+    store.close()
+
+
+def proposal(store, second_owner=OWNER, **kwargs):
+    first = store.create(OWNER, {"memory_type": "semantic", "content": "The label was amber."})
+    second = store.create(second_owner, {
+        "memory_type": "semantic", "content": "The replacement label is yellow.",
+        "retention": "expiring", "expires_in_seconds": 600,
+    })
+    request = ConsolidationRequest(
+        sources=tuple({"memory_id": rec.memory_id, "revision": rec.revision}
+                      for rec in (first, second)),
+        summary=kwargs.get("summary", "The current label is yellow."),
+        disposition="resolve_conflict",
+        review_note="The second record documents the replacement.",
+    )
+    return first, second, request
+
+
+def test_consolidation_binds_review_and_preserves_provenance(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    first, second, request = proposal(store)
+    approved = store.preview_consolidation(OPERATOR, request)
+    with pytest.raises(MemoryDeniedError, match="digest"):
+        store.apply_consolidation(
+            OPERATOR, request.model_copy(update={"summary": "Substituted."}),
+            approved_digest=approved,
+        )
+    other = MemoryActorContext.for_principal(Principal(kind="operator", name="other"))
+    with pytest.raises(MemoryDeniedError, match="digest"):
+        store.apply_consolidation(other, request, approved_digest=approved)
+
+    result = store.apply_consolidation(OPERATOR, request, approved_digest=approved)
+    assert result.memory_id == first.memory_id
+    assert (result.owner, result.project_id) == (first.owner, first.project_id)
+    assert result.revision == first.revision + 1
+    assert result.content == request.summary
+    assert result.origin is MemoryOrigin.AGENT_SUMMARY
+    assert result.trust is Trust.UNVERIFIED
+    assert result.expires_at == second.expires_at
+    assert store.get(OWNER, second.memory_id) == second
+    provenance = json.loads(result.provenance_json)
+    assert provenance["sources"] == [
+        [r.memory_id, r.revision, r.integrity_sha256] for r in (first, second)
+    ]
+    assert provenance["disposition"] == "resolve_conflict"
+    rows = checkpoint._conn.execute(
+        "SELECT content, changed_by FROM memory_revisions WHERE memory_id=? ORDER BY revision",
+        (first.memory_id,),
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (first.content, OWNER.principal.id), (request.summary, OPERATOR.principal.id)
+    ]
+    with pytest.raises(MemoryConflictError):
+        store.apply_consolidation(OPERATOR, request, approved_digest=approved)
+
+
+def test_consolidation_fails_closed_for_scope_role_and_lifecycle(checkpoint):
+    disabled = MemoryStore(store=checkpoint, enabled=True)
+    _, second, request = proposal(disabled)
+    with pytest.raises(MemoryDisabledError):
+        disabled.preview_consolidation(OPERATOR, request)
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    with pytest.raises(MemoryDeniedError):
+        store.preview_consolidation(OWNER, request)
+    approved = store.preview_consolidation(OPERATOR, request)
+    store.transition(OWNER, second.memory_id, LifecycleState.ARCHIVED, expected_revision=1)
+    with pytest.raises(MemoryConflictError):
+        store.apply_consolidation(OPERATOR, request, approved_digest=approved)
+    _, _, foreign = proposal(
+        store, MemoryActorContext.for_principal(Principal(kind="user", name="foreign"))
+    )
+    with pytest.raises(MemoryDeniedError, match="scopes"):
+        store.preview_consolidation(OPERATOR, foreign)
+
+
+def test_edit_and_consolidation_respect_limits_atomically(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True,
+                        limits=MemoryLimits(max_bytes_per_owner=60))
+    first, _, request = proposal(store, summary="Long summary: " + "x" * 50)
+    digest = store.preview_consolidation(OPERATOR, request)
+    with pytest.raises(MemoryQuotaError):
+        store.apply_consolidation(OPERATOR, request, approved_digest=digest)
+    with pytest.raises(MemoryQuotaError):
+        store.update(OWNER, first.memory_id,
+                     {"memory_type": "semantic", "content": "x" * 64}, expected_revision=1)
+    with pytest.raises(MemoryValidationError, match="source_ref"):
+        store.update(OWNER, first.memory_id,
+                     {"memory_type": "semantic", "source_ref": "src_" + "1" * 32},
+                     expected_revision=1)
+    assert store.get(OWNER, first.memory_id) == first
+    assert store.index_consistency()["consistent"] in (1, -1)
+
+
+def test_reviewed_consolidation_has_one_winner_across_connections(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    first, _, request = proposal(store)
+    digest = store.preview_consolidation(OPERATOR, request)
+    start = Barrier(2)
+
+    def apply():
+        independent = MemoryStore(checkpoint.path, enabled=True, consolidation_enabled=True)
+        try:
+            start.wait(timeout=10)
+            try:
+                independent.apply_consolidation(OPERATOR, request, approved_digest=digest)
+                return "applied"
+            except MemoryConflictError:
+                return "stale"
+        finally:
+            independent.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: apply(), range(2))) == ["applied", "stale"]
+    assert store.get(OWNER, first.memory_id).revision == 2
+
+
+
+def test_project_opt_in_and_review_bound_to_project_revision(checkpoint):
+    projects = ProjectStore(store=checkpoint, enabled=True)
+    project = projects.create(OWNER, ProjectRecordInput(title="Project"))
+    owner = MemoryActorContext.for_principal(
+        OWNER.principal, project_role_fn=projects.membership_oracle(),
+    )
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    records = [
+        store.create(owner, {"content": text, "memory_type": "semantic",
+                             "project_id": project.project_id})
+        for text in ("One observation.", "Another observation.")
+    ]
+    request = ConsolidationRequest(
+        sources=tuple({"memory_id": rec.memory_id, "revision": 1} for rec in records),
+        summary="Two observations were recorded.",
+        disposition="combine",
+        review_note="Both records describe the same scope.",
+    )
+    with pytest.raises(MemoryDeniedError, match="disabled in this project"):
+        store.preview_consolidation(OPERATOR, request)
+    project = projects.update(
+        owner, project.project_id, expected_revision=project.revision,
+        settings=ProjectSettings(memory_enabled=True, consolidation_enabled=True),
+    )
+    digest = store.preview_consolidation(OPERATOR, request)
+    projects.update(owner, project.project_id, expected_revision=project.revision, title="Renamed")
+    with pytest.raises(MemoryDeniedError, match="digest"):
+        store.apply_consolidation(OPERATOR, request, approved_digest=digest)

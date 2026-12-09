@@ -8,7 +8,7 @@ continues on `release/v0.10-memory` from M5. Later GUI and distribution work can
 stack on the memory candidate. Source snapshots and commits remain reviewable
 before any owner-authorized merge or publication.
 
-## Checkpoint 1 — installation and local defaults
+## Checkpoint 1 — installation and local defaults (5b56889)
 
 - Bundled Ollama-only profile uses the existing zero-cost gate, fixed model and
   loopback endpoint. Ambient model and endpoint overrides require an explicitly
@@ -24,26 +24,33 @@ before any owner-authorized merge or publication.
 - Verification commands are `ruff check .`, `python -m compileall -q src`,
   `python -m build`, `python scripts/smoke_distributions.py dist` and
   `python -m pytest -q -o pythonpath= -m "not integration"` after installing the
-  candidate with all extras. The checkout CLI regression group passed (7 tests).
-  Follow the draft PR for commit-specific CI and candidate evidence.
+  candidate with all extras. Seven checkout CLI regressions, both Linux clean
+  installations and all 17 installed offline demos passed. The full installed
+  test run was started against the built wheel. Follow CI for platform evidence.
+
+## Checkpoint 2 — consolidation
+
+The stacked branch `feat/memory-consolidation` implements operator-reviewed,
+opt-in consolidation, with a matching review digest required in the atomic
+write. It preserves source revision provenance, keeps summaries unverified,
+and applies the earliest source expiration. Ordinary edits now enforce
+byte quotas and source visibility. Fifty-five focused tests passed, including
+the M6 tests and existing project permission tests. See
+[persistent-memory-engine-m6.md](persistent-memory-engine-m6.md).
 
 ## Remaining work
 
-1. M6 consolidation. Use the existing trusted binding and memory ledger. Design
-   an explicit operator approval tied to immutable source IDs, revisions and
-   candidate digest. Apply edits atomically and retain source provenance.
-   Contradictions need a reviewable disposition and cannot change trust or policy.
-2. M7 privacy. Add scoped management, consent, retention, bounded export/import,
+1. M7 privacy. Add scoped management, consent, retention, bounded export/import,
    deletion semantics and backup/WAL documentation. Evaluate vetted local
    encryption and OS-managed keys alongside encrypted-volume deployment. Treat
    plaintext backups and exports as separate protection boundaries.
-3. M8/M9. Add scoped API routes on the existing local API and authorization
+2. M8/M9. Add scoped API routes on the existing local API and authorization
    model. Verify project/conversation isolation, credential rotation and zero-cost
    dispatch. Complete security, migration and packaging evidence for v0.10.
-4. v0.11. Build the lightweight, authenticated loopback browser GUI against the
+3. v0.11. Build the lightweight, authenticated loopback browser GUI against the
    API. Verify accessible workflows for projects, conversations, memory,
    approvals, documents, progress, cancellation and recovery.
-5. v1.0. Add measured resource profiles, exercise platform distribution and
+4. v1.0. Add measured resource profiles, exercise platform distribution and
    migration/rollback, document the supported matrix and hand off candidate artifacts.
 
 ## Owner decisions and constraints

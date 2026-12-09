@@ -31,6 +31,7 @@ Design rules:
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
@@ -45,12 +46,16 @@ from .. import checkpoints
 from ..checkpoints import SCHEMA_VERSION, CheckpointStore
 from ..tool_gateway import _SECRET_PATTERNS  # reuse the existing secret shapes
 from .audit import MemoryAuditOutcome, build_audit_event
+from .consolidation import ConsolidationRequest
 from .context import MemoryActorContext
 from .contracts import (
     MAX_CONTENT_BYTES,
     MemoryContractError,
     MemoryOrigin,
     MemoryRecordInput,
+    MemoryType,
+    RetentionPolicy,
+    Sensitivity,
     Trust,
     TrustedMemoryRecord,
     mint_trusted_record,
@@ -64,6 +69,7 @@ from .lifecycle import (
     validate_transition,
 )
 from .policy import MemoryPermission, MemoryPolicy, Role
+from .projects import ProjectSettings, ProjectStatus, project_from_fields
 
 
 class MemoryError(RuntimeError):
@@ -144,6 +150,7 @@ class MemoryStore:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         limits: MemoryLimits | None = None,
         require_fts: bool | None = None,
+        consolidation_enabled: bool = False,
     ) -> None:
         self._clock = clock
         self._limits = limits or MemoryLimits()
@@ -151,6 +158,7 @@ class MemoryStore:
         # RLock: nested acquisitions inside one txn; shared with store= if given
         self._lock = threading.RLock()
         self.enabled = bool(enabled)
+        self._consolidation_enabled = consolidation_enabled
         if store is not None and path is not None:
             raise ValueError("pass either path or store, not both")
         if store is not None:
@@ -319,7 +327,7 @@ class MemoryStore:
     # ---- FTS maintenance (transactional; never trusted for authz) --------------
 
     def _fts_insert(self, conn: sqlite3.Connection, memory_id: str, content: str | None) -> None:
-        if self._fts and content:
+        if self._fts and content is not None:
             conn.execute(
                 "INSERT INTO memories_fts (content, memory_id) VALUES (?, ?)",
                 (content, memory_id),
@@ -441,6 +449,13 @@ class MemoryStore:
         oc = self._meta_int(conn, self._meta_key("count", owner))
         if oc + 1 > lim.max_records_per_owner:
             raise MemoryQuotaError("per-owner record limit reached")
+        self._enforce_byte_limits(conn, owner, project_id, content_bytes)
+
+    def _enforce_byte_limits(self, conn: sqlite3.Connection, owner: str,
+                             project_id: str | None, content_bytes: int) -> None:
+        if content_bytes <= 0:
+            return
+        lim = self._limits
         ob = self._meta_int(conn, self._meta_key("bytes", owner))
         if ob + content_bytes > lim.max_bytes_per_owner:
             raise MemoryQuotaError("per-owner byte limit reached")
@@ -519,15 +534,6 @@ class MemoryStore:
                 self._audit(conn, ctx, MemoryPermission.CREATE,
                             MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused")
             raise MemoryValidationError("credential-shaped content is refused")
-        if inp.source_ref is not None:
-            with self._lock:
-                ok = self._source_accessible(self._conn, inp.source_ref, ctx)
-            if not ok:
-                # M4-A1: a valid source id must NOT grant access to another
-                # owner's source: the source must be team-visible AND
-                # unexpired, or belong to a run owned by this principal
-                raise MemoryValidationError(
-                    "source_ref not accessible to this principal")
         actor = ctx.principal
         if origin is None:
             origin = (MemoryOrigin.USER if actor.kind in ("user", "client")
@@ -539,6 +545,10 @@ class MemoryStore:
         content_bytes = len(inp.content.encode("utf-8")) if inp.content else 0
         with self._txn() as conn:
             self._authorize(conn, ctx, MemoryPermission.CREATE, project_id=inp.project_id)
+            if inp.source_ref and not self._source_accessible(conn, inp.source_ref, ctx):
+                raise MemoryValidationError("source_ref not accessible to this principal")
+            if content_bytes > self._limits.max_content_bytes:
+                raise MemoryQuotaError("per-record byte limit reached")
             try:
                 rec = mint_trusted_record(
                     actor=actor, inp=inp, now=self._now(), origin=origin,
@@ -558,7 +568,8 @@ class MemoryStore:
             self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
                                     content_bytes=content_bytes, records=1)
             self._insert_revision(conn, rec)
-            self._fts_insert(conn, rec.memory_id, rec.content)
+            if rec.retrievable:
+                self._fts_insert(conn, rec.memory_id, rec.content)
             self._audit(conn, ctx, MemoryPermission.CREATE, MemoryAuditOutcome.ALLOWED,
                         "created", memory_id=rec.memory_id,
                         integrity_sha256=rec.integrity_sha256)
@@ -568,13 +579,15 @@ class MemoryStore:
                            ctx: MemoryActorContext) -> bool:
         return source_accessible(conn, source_id, ctx.principal.id, self._now())
 
-    def _insert_revision(self, conn: sqlite3.Connection, rec: TrustedMemoryRecord) -> None:
+    def _insert_revision(
+        self, conn: sqlite3.Connection, rec: TrustedMemoryRecord, *, changed_by: str | None = None
+    ) -> None:
         conn.execute(
             "INSERT INTO memory_revisions (memory_id, revision, state, content, "
             "source_ref, provenance_json, updated_at, changed_by, integrity_sha256) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
             (rec.memory_id, rec.revision, rec.state.value, rec.content, rec.source_ref,
-             rec.provenance_json, rec.updated_at, rec.owner, rec.integrity_sha256),
+             rec.provenance_json, rec.updated_at, changed_by or rec.owner, rec.integrity_sha256),
         )
         # bounded revision history: keep the newest max_revisions_per_memory
         conn.execute(
@@ -695,6 +708,10 @@ class MemoryStore:
                 self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
                             "revision_conflict", memory_id=memory_id)
                 raise MemoryConflictError(str(e)) from e
+            if inp.source_ref and not source_accessible(
+                conn, inp.source_ref, rec.owner, self._now()
+            ):
+                raise MemoryValidationError("source_ref not accessible to the record owner")
             fields = rec.model_dump(mode="json")
             fields["content"] = inp.content
             fields["source_ref"] = inp.source_ref
@@ -706,18 +723,114 @@ class MemoryStore:
             )
             new = prepare_update(fields, expected_revision=expected_revision,
                                  updated_at=self._now_iso())
-            old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
-            new_bytes = len(new["content"].encode("utf-8")) if new["content"] else 0
-            self._write_record(conn, new)
-            self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
-                                    content_bytes=new_bytes - old_bytes, records=0)
-            self._fts_delete(conn, memory_id)
-            self._fts_insert(conn, memory_id, new["content"])
-            self._insert_revision(conn, _record_from_fields(new))
-            self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.ALLOWED,
-                        "updated", memory_id=memory_id,
-                        integrity_sha256=new["integrity_sha256"])
-        return _record_from_fields(new)
+            return self._persist_edit(conn, ctx, rec, new,
+                                      MemoryPermission.UPDATE, "updated")
+
+    def _persist_edit(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext, rec: TrustedMemoryRecord,
+        fields: dict[str, Any], op: MemoryPermission, reason: str,
+    ) -> TrustedMemoryRecord:
+        edited = _record_from_fields(fields)
+        old_bytes = len((rec.content or "").encode())
+        new_bytes = len((edited.content or "").encode())
+        if new_bytes > self._limits.max_content_bytes:
+            raise MemoryQuotaError("per-record byte limit reached")
+        delta = new_bytes - old_bytes
+        self._enforce_byte_limits(conn, rec.owner, rec.project_id, delta)
+        self._write_record(conn, fields)
+        self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
+                                content_bytes=delta, records=0)
+        self._fts_delete(conn, rec.memory_id)
+        if edited.retrievable:
+            self._fts_insert(conn, rec.memory_id, edited.content)
+        self._insert_revision(conn, edited, changed_by=ctx.principal.id)
+        self._audit(conn, ctx, op, MemoryAuditOutcome.ALLOWED, reason,
+                    memory_id=rec.memory_id, integrity_sha256=edited.integrity_sha256)
+        return edited
+
+    def _consolidation_sources(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext, request: ConsolidationRequest,
+    ) -> tuple[list[TrustedMemoryRecord], str | None]:
+        self._check_enabled()
+        if not self._consolidation_enabled:
+            raise MemoryDisabledError("consolidation requires explicit opt-in")
+        if not isinstance(ctx, MemoryActorContext) or ctx.role is not Role.OPERATOR:
+            raise MemoryDeniedError("policy_denied", "consolidation is operator-only")
+        if _contains_secret(request.summary) or _contains_secret(request.review_note):
+            raise MemoryValidationError("credential-shaped consolidation text is refused")
+        records = []
+        for ref in request.sources:
+            rec = self._load_record(conn, ref.memory_id)
+            self._authorize(conn, ctx, MemoryPermission.CONSOLIDATE, record=rec)
+            if rec.revision != ref.revision:
+                raise MemoryConflictError("a consolidation source changed since review")
+            if (rec.state is not LifecycleState.ACTIVE or self._is_expired(rec)
+                    or not rec.retrievable or not rec.content
+                    or rec.sensitivity is not Sensitivity.INTERNAL
+                    or rec.memory_type in (MemoryType.PREFERENCE, MemoryType.PROCEDURAL)):
+                raise MemoryValidationError("ineligible consolidation source")
+            if records and (rec.owner, rec.project_id) != (records[0].owner, records[0].project_id):
+                raise MemoryDeniedError("policy_denied", "consolidation cannot combine scopes")
+            records.append(rec)
+        project_id = records[0].project_id
+        if project_id in (None, "global"):
+            return records, None
+        row = conn.execute("SELECT * FROM projects WHERE project_id=?", (project_id,)).fetchone()
+        if row is None:
+            raise MemoryDeniedError("policy_denied", "consolidation project is unavailable")
+        project = project_from_fields(dict(row))
+        settings = ProjectSettings.model_validate_json(project.settings_json)
+        if (project.status is not ProjectStatus.ACTIVE or not settings.memory_enabled
+                or not settings.consolidation_enabled):
+            raise MemoryDeniedError("policy_denied", "consolidation is disabled in this project")
+        return records, project.integrity_sha256
+
+    def _consolidation_digest(
+        self, ctx: MemoryActorContext, request: ConsolidationRequest,
+        records: list[TrustedMemoryRecord], project_digest: str | None,
+    ) -> str:
+        data = ["geosgan-memory-consolidation-v1", ctx.principal.id,
+                request.model_dump(mode="json"), project_digest,
+                [rec.integrity_sha256 for rec in records]]
+        return hashlib.sha256(_canonical(data).encode()).hexdigest()
+
+    def preview_consolidation(self, ctx: MemoryActorContext, request: ConsolidationRequest) -> str:
+        """Return the digest for an operator's explicit review of this exact proposal."""
+        request = ConsolidationRequest.model_validate(request.model_dump())
+        with self._read_txn() as conn:
+            records, project = self._consolidation_sources(conn, ctx, request)
+            return self._consolidation_digest(ctx, request, records, project)
+
+    def apply_consolidation(
+        self, ctx: MemoryActorContext, request: ConsolidationRequest, *, approved_digest: str,
+    ) -> TrustedMemoryRecord:
+        """Apply an operator-approved summary, preserving source and revision history."""
+        request = ConsolidationRequest.model_validate(request.model_dump())
+        with self._txn() as conn:
+            records, project = self._consolidation_sources(conn, ctx, request)
+            digest = self._consolidation_digest(ctx, request, records, project)
+            if approved_digest != digest:
+                raise MemoryDeniedError("approval_mismatch", "review digest does not match")
+            target = records[0]
+            expiry = min((rec.expires_at for rec in records if rec.expires_at), default=None,
+                         key=datetime.fromisoformat)
+            provenance = {
+                "consolidation": digest,
+                "disposition": request.disposition,
+                "review_note": request.review_note,
+                "sources": [[r.memory_id, r.revision, r.integrity_sha256] for r in records],
+            }
+            fields = target.model_dump(mode="json")
+            fields.update(
+                content=request.summary, source_ref=None, provenance_json=_canonical(provenance),
+                origin=MemoryOrigin.AGENT_SUMMARY.value, trust=Trust.UNVERIFIED.value,
+                expires_at=expiry, retention=(RetentionPolicy.EXPIRING.value
+                                              if expiry else target.retention.value),
+            )
+            fields = prepare_update(fields, expected_revision=target.revision,
+                                    updated_at=self._now_iso())
+            return self._persist_edit(conn, ctx, target, fields, MemoryPermission.CONSOLIDATE,
+                                      request.disposition)
 
     def transition(
         self,
