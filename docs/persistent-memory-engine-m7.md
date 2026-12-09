@@ -56,3 +56,11 @@ its memory and conversations have been handled separately. Project deletion
 does not silently cascade other principals' records. Expired and forgotten
 individual memory rows can be deleted explicitly. Audit metadata and any
 separate run checkpoints, artifacts and backups follow their own retention.
+
+Forgetting a memory also clears the record's source pointer and free-text
+provenance from its live SQLite tombstone. This applies to new forget
+operations. Existing tombstones can be individually deleted. Ordinary
+edits to a reviewed consolidation retain its reviewed source lineage and
+can shorten its inherited expiry but cannot extend it. Forgetting a source
+does not yet propagate to separate derived summaries or older backup
+copies. The logical cleanup does not guarantee physical erasure.

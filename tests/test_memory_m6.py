@@ -180,3 +180,19 @@ def test_project_opt_in_and_review_bound_to_project_revision(checkpoint):
     projects.update(owner, project.project_id, expected_revision=project.revision, title="Renamed")
     with pytest.raises(MemoryDeniedError, match="digest"):
         store.apply_consolidation(OPERATOR, request, approved_digest=digest)
+
+
+def test_summary_edits_keep_review_evidence_and_cannot_extend_source_expiry(checkpoint):
+    store = MemoryStore(store=checkpoint, enabled=True, consolidation_enabled=True)
+    first, second, request = proposal(store)
+    approved = store.preview_consolidation(OPERATOR, request)
+    result = store.apply_consolidation(OPERATOR, request, approved_digest=approved)
+    edited = store.update(OWNER, first.memory_id, {
+        "memory_type": "semantic",
+        "content": "Edited summary.",
+        "retention": "permanent",
+        "provenance": {"sources": []},
+    }, expected_revision=result.revision)
+    assert edited.provenance_json == result.provenance_json
+    assert edited.retention.value == "expiring"
+    assert edited.expires_at == second.expires_at

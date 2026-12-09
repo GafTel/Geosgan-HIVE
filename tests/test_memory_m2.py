@@ -618,11 +618,14 @@ def test_forget_purges_raw_content_revisions_and_index(tmp_path):
     cp, ms, _ = make_pair(tmp_path)
     rec = ms.create(ALICE(), {"memory_type": "semantic", "content": "sensitive-ish text"})
     ms.update(ALICE(), rec.memory_id, {"memory_type": "semantic",
-                                       "content": "sensitive-ish text v2"},
+                                       "content": "sensitive-ish text v2",
+                                       "provenance": {"note": "private metadata"}},
               expected_revision=1)
     ms.transition(ALICE(), rec.memory_id, LifecycleState.FORGOTTEN, expected_revision=2)
     tomb = ms.get(OP(), rec.memory_id)
     assert tomb.state is LifecycleState.FORGOTTEN and tomb.content is None
+    assert tomb.provenance_json == "{}"
+    assert tomb.source_ref is None
     assert cp._conn.execute("SELECT COUNT(*) FROM memory_revisions WHERE memory_id=?",
                             (rec.memory_id,)).fetchone()[0] == 0
     if ms.fts_enabled:

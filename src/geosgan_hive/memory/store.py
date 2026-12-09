@@ -923,6 +923,17 @@ class MemoryStore:
                 (self._now() + _delta(inp.expires_in_seconds)).isoformat()
                 if inp.retention.value == "expiring" else None
             )
+            if (rec.origin is MemoryOrigin.AGENT_SUMMARY and rec.trust is Trust.UNVERIFIED
+                    and "consolidation" in json.loads(rec.provenance_json)):
+                # An ordinary edit cannot replace the reviewed lineage or
+                # extend the retention inherited from consolidation sources.
+                fields["provenance_json"] = rec.provenance_json
+                fields["expires_at"] = min(
+                    (value for value in (rec.expires_at, fields["expires_at"]) if value),
+                    default=None, key=datetime.fromisoformat,
+                )
+                if fields["expires_at"] is not None:
+                    fields["retention"] = RetentionPolicy.EXPIRING.value
             new = prepare_update(fields, expected_revision=expected_revision,
                                  updated_at=self._now_iso())
             return self._persist_edit(conn, ctx, rec, new,
@@ -1097,7 +1108,9 @@ class MemoryStore:
             new["retrievable"] = target is LifecycleState.ACTIVE
             if target is LifecycleState.FORGOTTEN:
                 old_bytes = len(rec.content.encode("utf-8")) if rec.content else 0
-                new["content"] = None  # purge raw content
+                new["content"] = None
+                new["source_ref"] = None
+                new["provenance_json"] = "{}"
                 self._apply_quota_delta(conn, owner=rec.owner, project_id=rec.project_id,
                                         content_bytes=-old_bytes, records=0)
             new["integrity_sha256"] = _recompute(new)
