@@ -171,7 +171,8 @@ class ApiRuntime:
                 supervisor.llm = self.llm_factory("supervisor")
                 for name, a in agents.items():
                     a.llm = self.llm_factory(name)
-            supervisor.run(task, run_id=run_id)
+            selected_agent = agent if agent != self.hive_config.supervisor.name else None
+            supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
         except sqlite3.IntegrityError:
             # M7-A1: run row already exists -> another runtime instance/process
             # owns this execution (atomic create_run fencing). Never touch its
@@ -219,6 +220,40 @@ class ApiRuntime:
     def release_stream(self, token: str) -> None:
         with self._streams_lock:
             self._streams.discard(token)
+
+    def resource_snapshot(self) -> dict[str, int | float | str | None]:
+        """On-demand process counters. No sampler runs in the background."""
+        import time
+        from pathlib import Path
+
+        with self._runs_lock:
+            pending = sum(not work.running() and not work.done() for work in self._active.values())
+            running = sum(work.running() for work in self._active.values())
+        with self._streams_lock:
+            streams = len(self._streams)
+        db_bytes = 0
+        if self.store.path != ":memory:":
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    db_bytes += Path(f"{self.store.path}{suffix}").stat().st_size
+                except OSError:
+                    continue
+        rss = None
+        try:
+            with Path("/proc/self/status").open(encoding="utf-8") as status:
+                for line in status:
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1]) * 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+        return {
+            "profile": self.server_config.resource_profile,
+            "running": running, "pending": pending, "streams": streams,
+            "max_concurrent_runs": self.server_config.max_concurrent_runs,
+            "storage_bytes": db_bytes, "application_rss_bytes": rss,
+            "application_cpu_seconds": round(time.process_time(), 3),
+        }
 
     def shutdown(self) -> None:
         if self._executor is not None:

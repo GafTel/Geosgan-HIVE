@@ -441,7 +441,11 @@ class Supervisor:
             route=route, transcript=transcript, steps=step, run_id=run_id, suspended=True,
         )
 
-    def run(self, task: str, *, run_id: str | None = None) -> OrchestratorResult:
+    def run(
+        self, task: str, *, run_id: str | None = None, selected_agent: str | None = None,
+    ) -> OrchestratorResult:
+        if selected_agent is not None and selected_agent not in self.agents:
+            raise ValueError("selected agent is not configured")
         run_id = run_id or uuid4().hex
         owner = f"supervisor:{uuid4().hex}" if self.checkpoint_store is not None else None
         ctx, root_task_id = self._open_run(task, run_id)
@@ -459,7 +463,8 @@ class Supervisor:
                     ctx.lease_owner = owner
                     ctx.lease_generation = cp.lease_generation
                 self._start_lease_keeper(run_id, owner)
-            result = self._run_loop(task, run_id, ctx, root_task_id, resume_owner=owner)
+            result = self._run_loop(task, run_id, ctx, root_task_id, resume_owner=owner,
+                                    selected_agent=selected_agent)
             result.root_task_id = root_task_id
             return result
         finally:
@@ -561,7 +566,8 @@ class Supervisor:
     def _run_loop(self, task: str, run_id: str, ctx: RunContext | None,
                   root_task_id: str | None, *, transcript: list[Message] | None = None,
                   route: list[str] | None = None, start_step: int = 1,
-                  resume_owner: str | None = None) -> OrchestratorResult:
+                  resume_owner: str | None = None,
+                  selected_agent: str | None = None) -> OrchestratorResult:
         transcript = transcript if transcript is not None else [
             Message(role="user", content=task, agent="user")
         ]
@@ -596,11 +602,14 @@ class Supervisor:
                     ctx, transcript, failed=True,
                 )
             try:
-                raw = self.llm.complete(
-                    [self._system_message(), *transcript],
-                    temperature=self.temperature,
-                    run_id=run_id,
-                )
+                if selected_agent is None:
+                    raw = self.llm.complete(
+                        [self._system_message(), *transcript],
+                        temperature=self.temperature,
+                        run_id=run_id,
+                    )
+                else:
+                    raw = json.dumps({"next": selected_agent})
             except ProviderUnavailableError as exc:
                 return self._suspend(
                     run_id, ctx, root_task_id, task, route, transcript, step, exc,
@@ -629,8 +638,9 @@ class Supervisor:
                     ),
                     ctx, transcript, failed=True,
                 )
-            calls += 1
-            transcript.append(Message(role="assistant", content=raw, agent="supervisor"))
+            if selected_agent is None:
+                calls += 1
+                transcript.append(Message(role="assistant", content=raw, agent="supervisor"))
             decision = parse_decision(raw)
             if decision is None:
                 return self._finalize(
@@ -681,6 +691,16 @@ class Supervisor:
                         content=f"Error from agent '{nxt}': {exc}",
                     )
                 )
+                if selected_agent is not None:
+                    return self._finalize(
+                        run_id, resume_owner,
+                        OrchestratorResult(
+                            task=task, final_answer=f"Selected agent failed: {exc}",
+                            route=route, transcript=transcript, steps=step, run_id=run_id,
+                            failed=True,
+                        ),
+                        ctx, transcript, failed=True,
+                    )
                 if isinstance(exc, ProviderUnavailableError):
                     # child hit a WAIT/HYBRID suspension signal: the child task is
                     # FAILED with an explicit diagnostic (no mid-flight checkpoint of
@@ -695,6 +715,15 @@ class Supervisor:
                 status=TaskStatus.COMPLETED, result=result.answer,
             )
             transcript.append(Message(role="assistant", content=result.answer, agent=agent.name))
+            if selected_agent is not None:
+                return self._finalize(
+                    run_id, resume_owner,
+                    OrchestratorResult(
+                        task=task, final_answer=result.answer, route=route,
+                        transcript=transcript, steps=step, run_id=run_id,
+                    ),
+                    ctx, transcript, failed=False,
+                )
         return self._finalize(
             run_id, resume_owner,
             OrchestratorResult(

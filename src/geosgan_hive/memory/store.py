@@ -1150,7 +1150,7 @@ class MemoryStore:
                 "AND (? OR owner=?) AND (? OR memory_type!='procedural') "
                 "AND sensitivity='internal' AND state='active' AND retrievable=1 "
                 "AND (expires_at IS NULL OR expires_at>?) ORDER BY memory_id LIMIT ? OFFSET ?",
-                (project_id, project_id, project_id is not None and ctx.role is not Role.CLIENT,
+                (project_id, project_id, project_id is not None,
                  ctx.principal.id, ctx.role is Role.OPERATOR, now_iso, limit, offset),
             ).fetchall()
             out = []

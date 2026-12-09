@@ -108,7 +108,7 @@ def test_sensitive_notes_require_consent_and_expire_without_indexing(checkpoint)
     ).fetchone()[0] == 0
 
 
-def test_project_listing_and_search_are_owner_scoped_for_clients(checkpoint):
+def test_project_sharing_is_bounded_to_authorized_project(checkpoint):
     project = "proj_0123456789"
     foreign_project = "proj_1234567890"
 
@@ -124,10 +124,13 @@ def test_project_listing_and_search_are_owner_scoped_for_clients(checkpoint):
                                   "project_id": project})
     foreign = store.create(owner, {"content": "scope green", "memory_type": "semantic",
                                    "project_id": foreign_project})
-    assert store.list(owner, project_id=project) == [first]
+    assert {rec.memory_id for rec in store.list(owner, project_id=project)} == {
+        first.memory_id, second.memory_id,
+    }
+    assert store.get(owner, second.memory_id) is None
     response = search(store, owner, {"text": "scope"}, project_id=project)
-    assert {item.memory_id for item in response.candidates} == {first.memory_id}
-    assert response.diagnostics.authorized_match_count == 1
+    assert {item.memory_id for item in response.candidates} == {first.memory_id, second.memory_id}
+    assert response.diagnostics.authorized_match_count == 2
     agent = MemoryActorContext.for_principal(
         Principal(kind="agent", name="worker"), run_id="run_1", project_id=project,
         initiator=owner.principal.id, project_role_fn=member,

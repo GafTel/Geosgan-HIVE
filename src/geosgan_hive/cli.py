@@ -18,6 +18,7 @@ from .errors import ApprovalError, ConfigError, HiveError
 from .factory import build_team
 from .gateway import ModelGateway
 from .recovery import RecoveryWorker
+from .resources import PROFILES, apply_profile
 from .retry import RetryPolicy
 from .usage import UsageTracker
 
@@ -232,6 +233,8 @@ def main(argv: list[str] | None = None) -> int:
                              "formats, platform support, workspace, limits; no secrets) "
                              "and exit")
     parser.add_argument("--serve", action="store_true", help="Run the authenticated loopback API")
+    parser.add_argument("--gui", action="store_true", help="Serve the local browser workspace")
+    parser.add_argument("--profile", choices=PROFILES, help="Local resource policy")
     parser.add_argument("--port", type=int, default=8377, help="Local API port")
     parser.add_argument("--enable-memory", action="store_true", help="Enable local memory API")
     parser.add_argument("--enable-consolidation", action="store_true",
@@ -253,9 +256,10 @@ def main(argv: list[str] | None = None) -> int:
         or args.start_run or args.doc_read or args.doc_prepare or args.doc_status
         or args.doc_publish or args.capabilities or args.serve
     )
-    if (args.enable_memory or args.enable_consolidation or args.enable_sensitive_notes) \
-            and not args.serve:
-        parser.error("memory API options require --serve")
+    api_option = (args.gui or args.enable_memory or args.enable_consolidation
+                  or args.enable_sensitive_notes)
+    if api_option and not args.serve:
+        parser.error("GUI and memory API options require --serve")
     if (args.enable_consolidation or args.enable_sensitive_notes) and not args.enable_memory:
         parser.error("--enable-consolidation and --enable-sensitive-notes require --enable-memory")
     if args.serve and args.task is not None:
@@ -292,6 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
+    profile_name = args.profile or ("lightweight" if config_path is None else None)
+    if profile_name:
+        apply_profile(config, PROFILES[profile_name], bundled=config_path is None)
     if args.checkpoint:
         cc = config.checkpoint or CheckpointConfig()
         config = config.model_copy(
@@ -479,8 +486,15 @@ def main(argv: list[str] | None = None) -> int:
                 from .app.config import ApiServerConfig
                 from .app.runtime import ApiRuntime
 
+                profile = PROFILES.get(profile_name)
                 server = ApiServerConfig(
-                    port=args.port, memory_enabled=args.enable_memory,
+                    port=args.port, memory_enabled=args.enable_memory, gui_enabled=args.gui,
+                    resource_profile=profile_name or "custom",
+                    max_concurrent_runs=profile.runs if profile else 2,
+                    max_pending_runs=profile.pending_runs if profile else 16,
+                    max_task_chars=profile.task_chars if profile else 20_000,
+                    allowed_origins=(f"http://127.0.0.1:{args.port}",) if args.gui else (),
+
                     memory_consolidation_enabled=args.enable_consolidation,
                     sensitive_notes_enabled=args.enable_sensitive_notes,
                 )
@@ -488,6 +502,8 @@ def main(argv: list[str] | None = None) -> int:
                 runtime = ApiRuntime(hive_config=config, store=store, llm_gateway=new_gateway(),
                                      server_config=server, tracker=tracker,
                                      run_gateway_factory=new_gateway)
+                print(f"GEOSGAN HIVE local server at http://{server.host}:{server.port}/",
+                      flush=True)
                 serve(runtime)
             except (ApiExtraMissingError, ValueError):
                 print(

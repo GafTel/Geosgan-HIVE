@@ -1,0 +1,42 @@
+# Local graphical workspace
+
+Install the API extra and configure distinct random local tokens as described
+in [the scoped memory API guide](persistent-memory-engine-m8.md). Launch with
+`geosgan-hive --serve --gui --enable-memory`. Open the printed/configured
+loopback address `http://127.0.0.1:8377/` and unlock with your local token.
+The browser workspace keeps tokens in page memory. Locking or reloading
+clears them. The server requires API authentication for user data and validates
+Host and Origin. Static assets are bundled and use no CDN.
+
+The workspace supports automatic or named-agent tasks, run status, cancellation,
+recorded events, registered artifact downloads, approvals, projects, conversation
+notes, memory creation/export/forgetting, and read-only model and usage status.
+History notes and model runs remain separate in this checkpoint. The project
+does not yet provide file uploads, integrated conversation turns, browser-side
+model/provider editing, or a pause/resume workflow in this workspace.
+
+| Profile | Concurrent runs | Pending cap | Parallel agents | Output tokens per call cap | Task character cap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lightweight | 1 | 4 | 1 | 384 | 8,000 |
+| Balanced | 2 | 8 | 2 | 768 | 14,000 |
+| Performance | 4 | 16 | 4 | 1,536 | 20,000 |
+
+Bundled local startup defaults to lightweight. `--profile balanced` and
+`--profile performance` select the other profiles. Tighter team output limits
+still apply. Custom YAML also retains tighter team concurrency. Profile
+selection affects application-side caps and does not change model weights,
+hardware acceleration, package dependencies or zero-cost authorization.
+GEOSGAN HIVE does not fetch models.
+
+The operator resource view reports on-demand application process CPU time and
+database size, plus resident memory where Linux `/proc` is available. Tests
+on this Linux host measured 0.026 seconds for fixture loopback server startup,
+64,716,800 resident bytes, 378,856 database and sidecar bytes, and 0.004 CPU
+seconds over two idle seconds. An automatic scripted browser run completed
+in 369 ms. These are measurements from a scripted fixture. They exclude
+Ollama loading and real inference and establish no minimum hardware claims.
+
+For a reproducible browser walkthrough, install the dev/API extras and have
+Playwright and Chromium available. Set `HIVE_CHROMIUM` to an existing
+Chromium executable and run `python scripts/smoke_gui.py`. The smoke starts
+an ephemeral loopback server and blocks off-origin requests in Chromium.

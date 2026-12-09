@@ -55,6 +55,32 @@ def create_app(rt: ApiRuntime) -> Any:
     from .routes import register_routes
 
     register_routes(app, rt)
+    if cfg.gui_enabled:
+        from importlib.resources import files
+
+        from fastapi.responses import Response
+
+        web = files("geosgan_hive.app").joinpath("web")
+        policy = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+
+        @app.get("/", include_in_schema=False)
+        def workspace():
+            return Response(web.joinpath("index.html").read_bytes(), media_type="text/html",
+                            headers={"Content-Security-Policy": policy,
+                                     "Referrer-Policy": "no-referrer"})
+
+        @app.get("/assets/hive.css", include_in_schema=False)
+        def stylesheet():
+            return Response(web.joinpath("hive.css").read_bytes(), media_type="text/css")
+
+        @app.get("/assets/hive.js", include_in_schema=False)
+        def javascript():
+            return Response(web.joinpath("hive.js").read_bytes(),
+                            media_type="text/javascript")
+
     return app
 
 

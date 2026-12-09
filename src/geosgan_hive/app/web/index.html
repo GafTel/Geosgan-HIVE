@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>GEOSGAN HIVE</title>
+  <link rel="stylesheet" href="/assets/hive.css">
+  <script src="/assets/hive.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="GEOSGAN HIVE home"><span class="hex" aria-hidden="true"></span>GEOSGAN <b>HIVE</b></a>
+    <div class="session">
+      <span id="policy" class="policy">Local workspace</span>
+      <button id="lock" type="button" class="quiet" hidden>Lock</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="unlock" class="unlock" aria-labelledby="unlock-title">
+      <h1 id="unlock-title">Unlock your workspace</h1>
+      <form id="login">
+        <label for="token">Local API token</label>
+        <div class="actions">
+          <input id="token" type="password" required autocomplete="off" spellcheck="false">
+          <button type="submit">Unlock</button>
+        </div>
+      </form>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+
+    <div id="workspace" class="workspace" hidden>
+      <aside class="sidebar">
+        <nav aria-label="Workspace sections">
+          <button type="button" data-view="runs" aria-current="page">Runs</button>
+          <button type="button" data-view="projects">Projects</button>
+          <button type="button" data-view="conversations">Conversations</button>
+          <button type="button" data-view="memories">Memory</button>
+          <button type="button" data-view="approvals">Approvals</button>
+          <button type="button" data-view="settings">Settings</button>
+        </nav>
+      </aside>
+
+      <section id="runs" class="panel" aria-labelledby="runs-title">
+        <h1 id="runs-title">Runs</h1>
+        <form id="submit-run" class="surface">
+          <label for="run-agent">Agent</label>
+          <select id="run-agent"></select>
+          <label for="task">Task for the agent team</label>
+          <textarea id="task" required rows="5" maxlength="16000"></textarea>
+          <div class="actions"><button type="submit">Run task</button></div>
+        </form>
+        <div class="columns">
+          <section aria-labelledby="recent-title">
+            <h2 id="recent-title">Recent runs</h2>
+            <ul id="run-list" class="records"></ul>
+          </section>
+          <section aria-labelledby="detail-title">
+            <h2 id="detail-title">Run detail</h2>
+            <div id="run-detail" class="surface empty">Select a run.</div>
+            <ul id="run-events" class="records"></ul>
+            <ul id="run-artifacts" class="records"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="projects" class="panel" aria-labelledby="projects-title" hidden>
+        <h1 id="projects-title">Projects</h1>
+        <form id="create-project" class="surface">
+          <label for="project-title">Project name</label>
+          <input id="project-title" required maxlength="200">
+          <label for="project-description">Description</label>
+          <textarea id="project-description" maxlength="4000" rows="2"></textarea>
+          <label class="checkbox"><input id="project-memory" type="checkbox"> Enable project memory</label>
+          <div class="actions"><button type="submit">Create project</button></div>
+        </form>
+        <ul id="project-list" class="records"></ul>
+      </section>
+
+      <section id="conversations" class="panel" aria-labelledby="conversation-title" hidden>
+        <h1 id="conversation-title">Conversations</h1>
+        <form id="create-conversation" class="surface">
+          <label for="conversation-name">Conversation name</label>
+          <input id="conversation-name" required maxlength="200">
+          <label for="conversation-project">Project</label>
+          <select id="conversation-project"></select>
+          <div class="actions"><button type="submit">Create conversation</button></div>
+        </form>
+        <div class="columns">
+          <ul id="conversation-list" class="records" aria-label="Conversations"></ul>
+          <section aria-labelledby="history-title">
+            <h2 id="history-title">History</h2>
+            <ul id="conversation-history" class="records"></ul>
+            <button type="button" id="more-history" class="quiet" hidden>Load next messages</button>
+            <form id="append-message" class="surface" hidden>
+              <label for="note">Note</label>
+              <textarea id="note" required rows="3" maxlength="16000"></textarea>
+              <div class="actions"><button type="submit">Add note</button></div>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      <section id="memories" class="panel" aria-labelledby="memory-title" hidden>
+        <h1 id="memory-title">Memory</h1>
+        <form id="create-memory" class="surface">
+          <label for="memory-project">Project</label>
+          <select id="memory-project"></select>
+          <label for="memory-content">Memory text</label>
+          <textarea id="memory-content" required rows="3" maxlength="16000"></textarea>
+          <div class="actions"><button type="submit">Save memory</button></div>
+        </form>
+        <ul id="memory-list" class="records"></ul>
+      </section>
+
+      <section id="approvals" class="panel" aria-labelledby="approval-title" hidden>
+        <h1 id="approval-title">Approvals</h1>
+        <ul id="approval-list" class="records"></ul>
+      </section>
+
+      <section id="settings" class="panel" aria-labelledby="settings-title" hidden>
+        <h1 id="settings-title">Settings</h1>
+        <div class="columns">
+          <section class="surface"><h2>Configured team</h2><ul id="agent-list" class="records"></ul></section>
+          <section class="surface"><h2>Usage</h2><pre id="usage"></pre>
+            <h2>Application resources</h2><dl id="resources"></dl></section>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

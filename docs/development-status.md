@@ -48,7 +48,7 @@ M2/M3/M5/M6/M7 regression run passed 110 tests. Complete project-wide deletion,
 derived-summary privacy propagation and the public API are pending. See
 [persistent-memory-engine-m7.md](persistent-memory-engine-m7.md).
 
-## Checkpoint 4 — scoped memory and project API
+## Checkpoint 4 — scoped memory and project API (1c09abb)
 
 `feat/scoped-memory-api` adds authenticated, opt-in project, conversation and
 memory routes, plus CLI startup for the loopback server. Token slot identity
@@ -57,6 +57,16 @@ ambient working-directory dotenv configuration unless explicitly configured.
 The four targeted API tests and 13 CLI/privacy tests passed locally. The
 parser-worker assertion fix from 0297d54 is included here.
 See [persistent-memory-engine-m8.md](persistent-memory-engine-m8.md).
+
+## Checkpoint 5 — local graphical workspace and resource controls
+
+`feat/local-workspace` adds a charcoal-and-gold browser workspace, a loopback
+server option and lightweight/balanced/performance caps. Headless Chromium
+passed at 1280 × 900 and 390 × 844 with a scripted backend, including both
+automatic and selected-agent runs. The latest focused run passed 22 tests.
+The first cumulative M8 run exposed a same-project sharing regression in
+M7. This branch restores the existing membership-authorized project listing
+and recall behavior while keeping agent recall bound to its trusted project.
 
 ## Remote write blocker
 

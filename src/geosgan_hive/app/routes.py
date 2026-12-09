@@ -70,6 +70,7 @@ def _public_approval(row: dict[str, Any]) -> dict[str, Any]:
         "tool": row.get("tool"), "agent": row.get("agent"),
         "run_id": row.get("run_id"), "operation": row.get("operation"),
         "target": row.get("target"), "args_sha256": row.get("args_sha256"),
+        "preview": row.get("preview"),
         "tool_version": row.get("tool_version"), "cost_class": row.get("cost_class"),
         "created_at": row.get("created_at"), "decided_at": row.get("decided_at"),
         "decided_by": row.get("decided_by"), "expires_at": row.get("expires_at"),
@@ -143,6 +144,9 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
         hc = rt.hive_config
         return {
             "version": __version__,
+            "operator": auth.is_operator,
+            "zero_cost": bool(hc.cloud is not None and hc.cloud.zero_cost),
+            "resource_profile": cfg.resource_profile,
             "zero_cost_local_providers": ["ollama"],
             "agents": [
                 {"name": a.name, "model": a.model,
@@ -164,6 +168,13 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
     @app.post("/v1/runs", status_code=202)
     async def submit_run(req: SubmitRunRequest, request: Request,
                          auth=Depends(get_auth)):
+        if len(req.task) > cfg.max_task_chars:
+            raise HTTPException(422, detail=error_body(
+                422, "task exceeds the resource profile limit"))
+        if req.agent is not None and req.agent not in {a.name for a in rt.hive_config.agents} \
+                and req.agent != rt.hive_config.supervisor.name:
+            raise HTTPException(status_code=422, detail=error_body(
+                422, "unknown agent — rejected"))
         body = await request.body()
         if len(body) > cfg.max_body_bytes:
             raise HTTPException(status_code=413, detail=error_body(413))
@@ -186,10 +197,6 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                     pass  # queue full: the original submission stays claimable
             return JSONResponse(status_code=202, content={
                 "run_id": orig, "state": "replayed", "idempotent": True})
-        if req.agent is not None and req.agent not in {a.name for a in rt.hive_config.agents} \
-                and req.agent != rt.hive_config.supervisor.name:
-            raise HTTPException(status_code=422, detail=error_body(
-                422, "unknown agent — rejected"))
         try:
             rt.submit_run(run_id=run_id, task=req.task, agent=req.agent, auth=auth)
         except RuntimeError:
@@ -356,6 +363,8 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
     def list_sources(run_id: str | None = None, auth=Depends(get_auth)):
         if run_id is not None:
             owned_run(run_id, auth)
+        elif not auth.is_operator:
+            raise HTTPException(403, detail=error_body(403))
         rows = rt.source_registry.list(run_id=run_id)
         out = []
         for d in rows[:MAX_LIST]:
@@ -422,6 +431,10 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                      "Content-Length": str(len(data))})
 
     # ---- usage ---------------------------------------------------------------------
+    @app.get("/v1/resources")
+    def resources(auth=Depends(get_operator)):
+        return rt.resource_snapshot()
+
     @app.get("/v1/usage")
     def usage(run_id: str | None = None, auth=Depends(get_auth)):
         if run_id is not None:
@@ -435,8 +448,8 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             if not auth.is_operator:
                 raise HTTPException(status_code=403, detail=error_body(403))
             run_usage = None
-        return {"usage_by_agent": {k: v.model_dump() for k, v in
-                                   rt.tracker.summary_by_agent().items()},
+        totals = rt.tracker.summary_by_agent() if auth.is_operator else {}
+        return {"usage_by_agent": {k: v.model_dump() for k, v in totals.items()},
                 "run": run_usage}
 
 

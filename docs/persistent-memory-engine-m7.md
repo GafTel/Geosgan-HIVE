@@ -27,8 +27,10 @@ sweep to remove expired plaintext from live tables. Ordinary edit and
 archive paths cannot retain or relabel sensitive content. Credential-shaped
 inputs are refused on a best-effort basis.
 
-Client project listings and search are owner-scoped. Trusted agent recall
-may read within its bound project and cannot substitute another project.
+Personal listings and search are owner-scoped. Project listing and search
+preserve sharing within an authorized project. Direct record access and
+edits remain owner-scoped for clients. Trusted agent recall may read within
+its bound project and cannot substitute another project.
 Ordinary direct get rejects sensitive records regardless of caller role.
 Operator backup access remains a trusted-host capability.
 

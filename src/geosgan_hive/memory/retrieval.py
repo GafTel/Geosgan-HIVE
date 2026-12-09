@@ -143,7 +143,7 @@ class RetrievalScope(BaseModel):
         if run_role and pid != bound:
             raise MemoryDeniedError("policy_denied", "project differs from trusted run scope")
         any_owner = (ctx.role.value == "operator"
-                     or (run_role and pid is not None and ctx.in_run_scope))
+                     or (pid is not None and (not run_role or ctx.in_run_scope)))
         token = _SCOPE_OK.set(True)
         try:
             return cls(principal_id=ctx.principal.id, project_id=pid,
