@@ -1772,6 +1772,19 @@ class CheckpointStore:
             if cur.rowcount != 1:
                 raise CheckpointError(f"cannot fail run {run_id!r}: lease lost")
 
+    def fail_running_worker(
+        self, run_id: str, *, owner: str, lease_generation: int, error: str,
+    ) -> None:
+        """Record an unexpected failure only for the still-current running lease."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE runs SET state=?, error=?, lease_owner=NULL, lease_expires_at=NULL, "
+                "updated_at=? WHERE run_id=? AND state=? AND lease_owner=? AND "
+                "lease_generation=? AND lease_expires_at>?",
+                (ExecutionState.FAILED.value, error, self.now_iso(), run_id,
+                 ExecutionState.RUNNING.value, owner, lease_generation, self.now_iso()),
+            )
+
     def cancel(self, run_id: str, *, reason: str = "cancelled") -> None:
         """Cancellation is allowed at any time (no lease required) and is terminal."""
         now = self.now_iso()

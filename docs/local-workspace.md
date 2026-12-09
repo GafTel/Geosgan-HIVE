@@ -15,7 +15,7 @@ History notes and model runs remain separate in this checkpoint. The project
 does not yet provide file uploads, integrated conversation turns, browser-side
 model/provider editing, or a pause/resume workflow in this workspace.
 
-| Profile | Concurrent runs | Pending cap | Parallel agents | Output tokens per call cap | Task character cap |
+| Profile | Concurrent runs | Outstanding run cap | Parallel agents | Output tokens per call cap | Task character cap |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Lightweight | 1 | 4 | 1 | 384 | 8,000 |
 | Balanced | 2 | 8 | 2 | 768 | 14,000 |

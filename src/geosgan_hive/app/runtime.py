@@ -124,25 +124,30 @@ class ApiRuntime:
         itself is created by the orchestrator (supervisor.run) inside the
         worker — the idempotency claim + ownership record are already durable
         before that, so a crash between claim and execution never duplicates."""
-        self.set_owner(run_id, auth)
         ev = threading.Event()
-        with self._runs_lock:
-            self._cancel_events[run_id] = ev
-        if not self._pending.acquire(blocking=False):
-            raise RuntimeError("run queue full — try later")
 
         def work():
             try:
                 self._execute_run(run_id, task, agent, ev)
             finally:
-                self._pending.release()
                 with self._runs_lock:
                     self._active.pop(run_id, None)
                     self._cancel_events.pop(run_id, None)
+                    self._pending.release()
 
         with self._runs_lock:
-            fut = self._executor.submit(work)
-            self._active[run_id] = fut
+            if run_id in self._active:
+                return
+            if not self._pending.acquire(blocking=False):
+                raise RuntimeError("run queue full — try later")
+            try:
+                self.set_owner(run_id, auth)
+                self._cancel_events[run_id] = ev
+                self._active[run_id] = self._executor.submit(work)
+            except BaseException:
+                self._cancel_events.pop(run_id, None)
+                self._pending.release()
+                raise
 
     def _execute_run(self, run_id: str, task: str, agent: str | None,
                      cancel_ev: threading.Event) -> None:
@@ -178,17 +183,8 @@ class ApiRuntime:
             # owns this execution (atomic create_run fencing). Never touch its
             # state, never replay.
             return
-        except Exception as exc:  # belt-and-braces: mark failed, never leak internals
-            try:
-                row = self.store.get(run_id)
-                if row is not None and row.state == "running":
-                    self.store._conn.execute(
-                        "UPDATE runs SET state='failed', error=?, updated_at=? "
-                        "WHERE run_id=?", ("run failed (details in server log)",
-                                          self.store.now_iso(), run_id))
-                    self.store._conn.commit()
-            except Exception:
-                pass
+        except Exception as exc:
+            # The orchestrator owns the exact lease token needed to mark failure.
             print(f"[hive-api] run {run_id} failed: {type(exc).__name__}", flush=True)
 
     def request_cancel(self, run_id: str) -> bool:
@@ -196,7 +192,8 @@ class ApiRuntime:
         by the worker before creation/execution) and immediate for running
         ones (store CANCELLED + in-flight event). Never restarts or duplicates."""
         self.store.meta_put(f"cancelreq:{run_id}", "1")
-        ev = self._cancel_events.get(run_id)
+        with self._runs_lock:
+            ev = self._cancel_events.get(run_id)
         if ev is not None:
             ev.set()
         try:

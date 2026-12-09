@@ -77,7 +77,7 @@ installation guide covers user-level Windows and Linux paths, backup, upgrade
 and rollback. Platform claims remain limited to platforms actually exercised.
 The inherited package version remains 0.9.0 pending a qualified release.
 
-## Checkpoint 7 — explicit workspace disposal
+## Checkpoint 7 — explicit workspace disposal (68b7838, 1c269c8)
 
 `feat/workspace-disposal` adds archive-before-delete for conversations and
 empty projects, checks project memory opt-in for API writes, and permits
@@ -86,6 +86,14 @@ are revision-bound and archive/delete controls ask for confirmation in the
 workspace. Ninety-one focused tests passed before the audit-pruning update.
 The update replaces table-wide audit pruning with a sequence cutoff using
 the same retention count.
+
+## Checkpoint 8 — run admission and failure fencing
+
+`feat/secure-run-admission` reserves queue capacity before registering
+cancellation state, leaves one in-process worker on a replayed run ID, and
+records unexpected worker failure only while the matching lease generation
+is running. A stale worker cannot overwrite cancellation or a different
+owner. Thirteen focused API and orchestrator regressions passed.
 
 ## Remote write blocker
 

@@ -449,6 +449,7 @@ class Supervisor:
         run_id = run_id or uuid4().hex
         owner = f"supervisor:{uuid4().hex}" if self.checkpoint_store is not None else None
         ctx, root_task_id = self._open_run(task, run_id)
+        generation = None
         try:
             if self.checkpoint_store is not None and owner is not None:
                 cp = self.checkpoint_store.create_run(
@@ -457,6 +458,7 @@ class Supervisor:
                     config_json=self.checkpoint_config_json or "",
                     root_task_id=root_task_id,
                 )
+                generation = cp.lease_generation
                 # worker-owned lease identity recorded in the execution context
                 # (from THIS worker's own create call — never adopted from SQLite)
                 if ctx is not None:
@@ -467,6 +469,13 @@ class Supervisor:
                                     selected_agent=selected_agent)
             result.root_task_id = root_task_id
             return result
+        except Exception:
+            if generation is not None and owner is not None:
+                self.checkpoint_store.fail_running_worker(
+                    run_id, owner=owner, lease_generation=generation,
+                    error="run failed before completing",
+                )
+            raise
         finally:
             self._stop_lease_keeper(run_id)
             self._close_run(run_id, ctx, root_task_id)
