@@ -196,3 +196,37 @@ The locked installed conversation-retention regression completed with 1,429
 passed and 16 warnings in 433.68 seconds. The source matched the installed
 runtime at f6ac0ba. Subsequent commits only changed documentation. The
 installed memory integration demo passed with a scripted offline executor.
+
+## Checkpoint 9 — durable conversation turns
+
+On `feat/conversation-turns`, commit 9b7832f connects an authenticated
+conversation owner to the existing supervisor and M5 lease boundary.
+Bounded prior history is passed to the supervisor. The API does not send
+it directly to specialists or enable project memory retrieval. A turn
+persists its assistant response before reporting run completion. It uses
+the existing zero-cost model gate and avoids automatic replay of interrupted
+execution. Commit 3a6ab8a adds browser submission and run navigation.
+
+A locked non-editable install matched the five modified runtime modules
+byte for byte at 9b7832f. The API, M5 and checkpoint subset passed 47 tests.
+Its regression log is at
+`/workspace/hive-mission-evidence/durable-turn-api/pytest.log`.
+The original stale-worker regression now covers takeovers before dispatch
+and during execution, validating rejection at both boundaries. Lint and
+JavaScript syntax checks passed.
+
+For recovery, first collect the installed regression and Chromium results
+from `/workspace/hive-mission-evidence/durable-turn-api/`. Reinstall the
+package before final branch qualification because the browser changes
+follow the API regression snapshot. Then review derived-summary privacy
+on source forget/delete, starting in `memory/store.py` at
+`apply_consolidation` and `transition`. Preserve existing provenance
+and test retained revisions and backups explicitly. GitHub development
+writes still require the previously reported installation grant. Official
+full-quota reset telemetry and automatic quota-based resumption remain
+unverified.
+
+The offline Chromium smoke exercises a browser turn end to end, returns
+to the conversation, and checks both the saved prompt and assistant reply.
+It passed at 1280 × 900 and 390 × 844. The scripted run measured 446 ms
+on this single host run. That latency excludes model inference.

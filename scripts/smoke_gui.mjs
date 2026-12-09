@@ -43,9 +43,16 @@ try {
   await page.getByRole("button", { name: "Conversations", exact: true }).click();
   await page.getByLabel("Conversation name").fill("Offline smoke conversation");
   await page.getByRole("button", { name: "Create conversation" }).click();
-  await page.getByLabel("Note", { exact: true }).fill("An offline conversation note.");
+  await page.getByLabel("Message", { exact: true }).fill("An offline conversation note.");
   await page.getByRole("button", { name: "Add note" }).click();
   await page.locator("#conversation-history").getByText("An offline conversation note.").waitFor();
+  await page.getByLabel("Message", { exact: true }).fill("An offline durable turn.");
+  await page.getByRole("button", { name: "Run turn" }).click();
+  await page.locator("#run-detail").getByText("e2e done").waitFor({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Conversations", exact: true }).click();
+  await page.locator("#conversation-history").getByText("An offline durable turn.").waitFor();
+  await page.locator("#conversation-history").getByText("e2e done").waitFor();
+
 
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   await page.getByLabel("Memory text").fill("An offline workspace memory.");
