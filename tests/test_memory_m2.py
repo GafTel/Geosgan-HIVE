@@ -637,8 +637,11 @@ def test_invalid_transition_and_revision_conflict(tmp_path):
     with pytest.raises(MemoryConflictError):  # wrong expected revision
         ms.transition(ALICE(), rec.memory_id, LifecycleState.FORGOTTEN, expected_revision=9)
     ms.transition(ALICE(), rec.memory_id, LifecycleState.FORGOTTEN, expected_revision=1)
-    with pytest.raises(MemoryValidationError):  # forgotten is terminal
-        ms.transition(ALICE(), rec.memory_id, LifecycleState.DELETED, expected_revision=2)
+    with pytest.raises(MemoryValidationError):  # a forgotten record cannot be archived
+        ms.transition(ALICE(), rec.memory_id, LifecycleState.ARCHIVED, expected_revision=2)
+    assert ms.transition(ALICE(), rec.memory_id, LifecycleState.DELETED,
+                         expected_revision=2) is None
+    assert ms.get(OP(), rec.memory_id) is None
 
 
 def test_expired_sweep_bounded_and_audited(tmp_path):
