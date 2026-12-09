@@ -297,3 +297,37 @@ Use durable, scope-bound lineage generated only by reviewed consolidations.
 On forget/delete, redact affected live content and revisions transactionally
 while preserving independent revisions. Include upgrade, rollback, bound
 checks, existing data limits and backup behavior before release claims.
+
+## Checkpoint 12 — transitive source disposal
+
+`feat/consolidation-lineage` stacks on 68b6437. Runtime commit b156760
+introduces schema 16 and atomically redacts known derived content when a
+source is forgotten or deleted. Earlier independent revisions are retained.
+The v15 migration reconstructs links only from recognizable reviewed
+revisions whose scoped source digest is verifiable. Old missing lineage,
+backups and copies outside the database still need separate handling.
+
+Two failing regressions reproduced visible first- and second-order summaries
+after source disposal. The exact installed b156760 package matched all
+86 source and asset files. The focused run passed 92 tests, including
+cross-process revision conflicts, v15 migration and restored-backup format,
+transitive propagation, revision pruning and cross-scope corruption rollback.
+A synthetic 1,000-summary chain redacted in 417.9 ms and retained all 1,000
+independent revisions on this Linux host. The full regression of the earlier
+lease runtime cbf1b6b passed 1,435 tests with 16 warnings.
+
+Evidence for b156760 is in `/workspace/hive-mission-evidence/lineage/`.
+The full regression log is `pytest.log`. Development wheel and sdist SHA-256
+sums are under `artifacts/`. These are unsigned snapshots with the inherited
+0.9.0 version. The GitHub installation was rechecked and remains missing
+this repository. Nothing has been pushed or published.
+
+To resume, verify the full b156760 regression, browser and install logs.
+Then continue the scoped workspace attachment workflow. Reuse API
+authentication, body limits and conversation ownership. Require bounded local
+storage, download authorization and explicit attachment use. Start with
+cross-owner and malformed-upload regressions. Use the existing parser and
+tool authorization for later extraction, with uploaded bytes treated as
+untrusted data. Do not bind arbitrary client artifact references to tools or
+other users' data. Continue platform verification when the required
+environment is accessible.
