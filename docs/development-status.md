@@ -331,3 +331,12 @@ tool authorization for later extraction, with uploaded bytes treated as
 untrusted data. Do not bind arbitrary client artifact references to tools or
 other users' data. Continue platform verification when the required
 environment is accessible.
+
+The schema 16 wheel and normalized sdist matched byte for byte in a second
+checkout. Both passed offline clean installation and empty-directory CLI
+checks. Chromium passed at both viewport sizes and all 17 scripted examples
+passed. The rollback drill used the actual installed ac397bb runtime to
+create a reviewed summary, then migrated and redacted it with b156760.
+The older runtime refused the migrated database and recovered the original
+summary from the pre-migration backup. Evidence is in `lineage/rollback.log`
+and `lineage/demos/summary.log`.

@@ -70,7 +70,9 @@ claim about a given platform and toolchain.
 4. Switch only after validation. If rollback is needed, start the prior
    environment with the validated prior-schema backup. Do not point the prior
    version at a migrated copy. Changes after the snapshot remain in the
-   migrated copy and need an explicit reconciliation decision.
+   migrated copy and need an explicit reconciliation decision. A restored
+   backup can contain data you forgot after the snapshot. Review and reapply
+   those disposal decisions before using the restored copy.
 
 The local Python backup tools are exposed by `geosgan_hive.memory.backup`:
 
