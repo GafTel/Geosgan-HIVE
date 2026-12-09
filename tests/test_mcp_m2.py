@@ -1401,8 +1401,12 @@ def test_r5_descendant_processes_killed_with_group(tmp_path, stdio_fixture):
                 break
             time.sleep(0.1)
         assert child_pid is not None, "fixture did not report its descendant pid"
+        assert not _proc_gone(child_pid), "descendant should be alive before close()"
         proc.close()  # killpg must take the descendant down too
+        deadline = time.monotonic() + 5.0
         for pid in (proc.proc.pid, child_pid):
+            while not _proc_gone(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
             assert _proc_gone(pid), f"pid {pid} survived the process-group kill"
     finally:
         proc.close()
