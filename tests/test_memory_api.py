@@ -200,3 +200,49 @@ async def test_conversation_turn_persists_scoped_history_and_replays(tmp_path, m
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_cancelled_turn_never_publishes_late_model_reply(tmp_path, monkeypatch):
+    from threading import Event
+
+    import anyio
+
+    from geosgan_hive.llm import FakeLLM
+
+    entered, release = Event(), Event()
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True})
+
+    def late_response(_messages):
+        entered.set()
+        if not release.wait(10):
+            raise TimeoutError("test never released the model")
+        return '{"next":"FINISH","answer":"late answer"}'
+
+    rt.llm_factory = lambda _: FakeLLM(handler=late_response)
+    try:
+        async with make_client(rt, token=CL_TOK) as owner:
+            created = await owner.post("/v1/conversations", json={"title": "Cancellation"})
+            url = f"/v1/conversations/{created.json()['conversation_id']}"
+            body = {"message": {"content": "Cancel this turn"}, "idempotency_key": "cancel-turn"}
+            submitted = await owner.post(f"{url}/turns", json=body)
+            assert submitted.status_code == 202
+            run_id = submitted.json()["run_id"]
+            assert await anyio.to_thread.run_sync(entered.wait, 5)
+            cancelled = await owner.post(f"/v1/runs/{run_id}/cancel")
+            assert cancelled.is_success
+            release.set()
+            with anyio.fail_after(10):
+                while run_id in rt._active:
+                    await anyio.sleep(0.01)
+            assert (await owner.get(f"/v1/runs/{run_id}")).json()["state"] == "cancelled"
+            history = (await owner.get(f"{url}/messages")).json()["messages"]
+            assert [(msg["role"], msg["content"]) for msg in history] == [
+                ("user", "Cancel this turn"),
+            ]
+            replay = await owner.post(f"{url}/turns", json=body)
+            assert replay.json() == {"run_id": run_id, "idempotent": True}
+    finally:
+        release.set()
+        rt.shutdown()
+        rt.store.close()
