@@ -297,27 +297,39 @@ def test_a4_membership_revocation_and_archived_project_rejected(tmp_path):
         binding_for(cp, ps, cs, conv2, principal="user:bob", run_id="run_2")
 
 
-def test_a4_stale_worker_refused_at_persistence_boundary(tmp_path):
+@pytest.mark.parametrize("takeover_before_dispatch", [False, True])
+def test_a4_stale_worker_refused_at_persistence_boundary(tmp_path, takeover_before_dispatch):
     """Lease takeover between resolve and assistant persistence: the stale
     worker's COMPLETE write is refused; no false completion is persisted."""
     cp, ps, cs, ms, runner, p = make_stack(tmp_path)
     proj, conv = make_project_conv(ps, cs)
     make_run(cp)
     b = binding_for(cp, ps, cs, conv, agent_ids=("agent:r1",))
-    # expire the lease, then a takeover bumps the generation
-    cp._conn.execute("UPDATE runs SET lease_expires_at='2020-01-01T00:00:00+00:00' "
-                     "WHERE run_id='run_1'")
-    cp._conn.commit()
-    gen2 = cp.takeover_lease_gen("run_1", "supervisor:s2")
-    assert gen2 == 1 and b.lease_generation == 0
-    fake = FakeLLM(responses=["answer"])
+    dispatched = False
+
+    def takeover():
+        cp._conn.execute(
+            "UPDATE runs SET lease_expires_at='2020-01-01T00:00:00+00:00' WHERE run_id='run_1'"
+        )
+        cp._conn.commit()
+        assert cp.takeover_lease_gen("run_1", "supervisor:s2") == 1
+        assert b.lease_generation == 0
+
+    def execute(_messages):
+        nonlocal dispatched
+        dispatched = True
+        takeover()
+        return "answer"
+
+    if takeover_before_dispatch:
+        takeover()
     with pytest.raises(MemoryDeniedError):
         runner.execute_turn(b, ConversationMessageInput(content="q"),
-                            idempotency_key="t1", executor=fake.complete)
-    # the user message persisted, but NO assistant message was written
+                            idempotency_key="t1", executor=execute)
+    assert dispatched is not takeover_before_dispatch
     h = cs.history(ALICE(), conv.conversation_id, HistoryQuery(limit=50))
     roles = [(m.role.value, m.status.value) for m in h.messages]
-    assert roles == [("user", "complete")]  # no assistant row at all
+    assert roles == ([] if takeover_before_dispatch else [("user", "complete")])
 
 
 # ==================== M5-B: disabled by default / stateless unchanged ===============

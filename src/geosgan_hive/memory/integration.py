@@ -313,7 +313,8 @@ class ConversationRunner:
     # ---- bounded context (M5-E/F) ----------------------------------------------
 
     def _history_page(self, binding: TrustedRunBinding,
-                      limit: int) -> tuple[list[TrustedConversationMessage], int, bool]:
+                      limit: int, before_seq: int | None = None
+                      ) -> tuple[list[TrustedConversationMessage], int, bool]:
         """Most recent `limit` messages (bounded; never a full-history load)."""
         with self._store._lock:
             conn = self._store._conn
@@ -321,7 +322,8 @@ class ConversationRunner:
             try:
                 max_seq = conn.execute(
                     "SELECT COALESCE(MAX(seq),0) FROM conversation_messages "
-                    "WHERE conversation_id=?", (binding.conversation_id,)
+                    "WHERE conversation_id=? AND (? IS NULL OR seq < ?)",
+                    (binding.conversation_id, before_seq, before_seq)
                 ).fetchone()[0]
                 conn.commit()
             except Exception:
@@ -330,8 +332,9 @@ class ConversationRunner:
         after = max(0, max_seq - limit)
         page = self._cs.history(self._user_ctx(binding), binding.conversation_id,
                                 HistoryQuery(limit=limit, after_seq=after))
-        truncated = max_seq > after + len(page.messages)
-        return list(page.messages), max_seq, truncated
+        messages = [m for m in page.messages if before_seq is None or m.seq < before_seq]
+        truncated = max_seq > after + len(messages)
+        return messages, max_seq, truncated
 
     def _memory_block(self, binding: TrustedRunBinding, query: str,
                       ) -> tuple[str, tuple[str, ...], bool, bool]:
@@ -362,6 +365,7 @@ class ConversationRunner:
         system_prompt: str,
         memory_query: str | None = None,
         history_limit: int | None = None,
+        before_seq: int | None = None,
     ) -> ContextBundle:
         """Bounded prompt construction: trusted system prompt FIRST (from
         runtime config only), then untrusted framed history, then untrusted
@@ -376,7 +380,7 @@ class ConversationRunner:
             raise MemoryValidationError("system prompt and task exceed the context byte budget")
         h_limit = min(history_limit or lim.max_history_messages,
                       lim.max_history_messages)
-        msgs, max_seq, truncated = self._history_page(binding, h_limit)
+        msgs, max_seq, truncated = self._history_page(binding, h_limit, before_seq)
         history_lines = [HISTORY_HEADER]
         for m in msgs:
             rv = m.role.value
@@ -522,6 +526,10 @@ class ConversationRunner:
             conversation_id=binding.conversation_id, principal_id=binding.initiator,
             supervisor_id=binding.supervisor_id, project_id=binding.project_id,
             agent_ids=binding.agent_ids, now=self._clock())
+        if (fresh.lease_owner, fresh.lease_generation) != (
+            binding.lease_owner, binding.lease_generation
+        ):
+            raise MemoryDeniedError("policy_denied", "conversation worker lease changed")
         if cancel is not None and cancel.is_set():
             raise TurnCancelled("cancelled before any persistence")
 
@@ -548,7 +556,7 @@ class ConversationRunner:
 
         bundle = self.build_context(fresh, user_text=user_input.content,
                                     system_prompt=system_prompt,
-                                    memory_query=memory_query)
+                                    memory_query=memory_query, before_seq=user_msg.seq)
         if cancel is not None and cancel.is_set():
             raise TurnCancelled("cancelled during context construction")
         # M5-J: fence persistence on the CALLER's claimed lease generation —

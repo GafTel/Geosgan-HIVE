@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..agent_config import HiveConfig
 from ..approvals import ApprovalManager
@@ -30,6 +30,11 @@ from ..tool_factory import build_tool_gateway
 from ..usage import UsageTracker
 from .config import ApiServerConfig
 from .security import Authenticator, RateLimiter, token_digest
+
+if TYPE_CHECKING:
+    from ..memory.integration import TurnResult
+    from ..messages import Message
+
 
 
 #: canonical digest of an idempotent submission payload (identity is bound by
@@ -108,18 +113,22 @@ class ApiRuntime:
     # ---- idempotent submission -------------------------------------------------
 
     def claim_submission(self, auth, idem_key: str, body: bytes,
-                         run_id: str) -> tuple[str, str | None]:
+                         run_id: str, *, conversation: bool = False) -> tuple[str, str | None]:
         """Returns ("created"|"replay"|"conflict", run_id). Durable across
         restarts via the meta table (schema v13); concurrent duplicates are
         atomic under the store lock. The caller generates run_id first; on
         "replay" the ORIGINAL run_id is returned and the new one is discarded."""
-        return self.store.idem_claim(identity=auth.raw_digest, key=idem_key,
+        identity = f"{auth.raw_digest}:turn" if conversation else auth.raw_digest
+        return self.store.idem_claim(identity=identity, key=idem_key,
                                      digest=submission_digest(body), run_id=run_id)
 
     # ---- execution ---------------------------------------------------------------
 
     def submit_run(self, *, run_id: str, task: str, agent: str | None,
-                   auth) -> None:
+                   auth, conversation_turn: Callable[
+                       [str, str, Callable[[list[Message]], str], str, threading.Event],
+                         TurnResult
+                   ] | None = None) -> None:
         """Record ownership (durable meta) and enqueue execution. The run row
         itself is created by the orchestrator (supervisor.run) inside the
         worker — the idempotency claim + ownership record are already durable
@@ -128,7 +137,10 @@ class ApiRuntime:
 
         def work():
             try:
-                self._execute_run(run_id, task, agent, ev)
+                if conversation_turn is None:
+                    self._execute_run(run_id, task, agent, ev)
+                else:
+                    self._execute_run(run_id, task, agent, ev, conversation_turn)
             finally:
                 with self._runs_lock:
                     self._active.pop(run_id, None)
@@ -136,7 +148,9 @@ class ApiRuntime:
                     self._pending.release()
 
         with self._runs_lock:
-            if run_id in self._active:
+            if run_id in self._active or (
+                conversation_turn is not None and self.store.get(run_id) is not None
+            ):
                 return
             if not self._pending.acquire(blocking=False):
                 raise RuntimeError("run queue full — try later")
@@ -150,7 +164,10 @@ class ApiRuntime:
                 raise
 
     def _execute_run(self, run_id: str, task: str, agent: str | None,
-                     cancel_ev: threading.Event) -> None:
+                     cancel_ev: threading.Event, conversation_turn: Callable[
+                         [str, str, Callable[[list[Message]], str], str, threading.Event],
+                         TurnResult
+                     ] | None = None) -> None:
         from ..cloud_profiles import LocalOllamaAdapter
         from ..factory import build_team
 
@@ -177,7 +194,14 @@ class ApiRuntime:
                 for name, a in agents.items():
                     a.llm = self.llm_factory(name)
             selected_agent = agent if agent != self.hive_config.supervisor.name else None
-            supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
+            if conversation_turn is None:
+                supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
+            else:
+                supervisor.run(
+                    task, run_id=run_id,
+                    turn=lambda rid, lease, execute, prompt: conversation_turn(
+                        rid, lease, execute, prompt, cancel_ev),
+                )
         except sqlite3.IntegrityError:
             # M7-A1: run row already exists -> another runtime instance/process
             # owns this execution (atomic create_run fencing). Never touch its

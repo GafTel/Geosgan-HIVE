@@ -1,8 +1,10 @@
 """Opt-in local application API for trusted memory and project repositories."""
 
+import hashlib
 from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,7 +23,8 @@ from ..memory import (
 )
 from ..memory.consent import SensitiveNoteRequest
 from ..memory.consolidation import ConsolidationRequest
-from ..memory.contracts import MEMORY_ID_PATTERN, PROJECT_ID_PATTERN
+from ..memory.contracts import MEMORY_ID_PATTERN, PROJECT_ID_PATTERN, canonical_json
+from ..memory.integration import ConversationRunner, resolve_binding
 from ..memory.retrieval import MemoryQuery, RetrievalLimits, search
 from ..memory.store import (
     MemoryConflictError,
@@ -105,6 +108,8 @@ def register_memory_routes(
     projects = ProjectStore(store=rt.store, enabled=True)
     conversations = ConversationStore(store=rt.store, enabled=True)
 
+    runner = ConversationRunner(store=rt.store, project_store=projects,
+                                conversation_store=conversations, enabled=True)
     auth_dependency = Depends(get_auth)
     operator_dependency = Depends(get_operator)
 
@@ -176,6 +181,49 @@ def register_memory_routes(
             return conversations.append_user_message(
                 ctx, conversation_id, body.message, idempotency_key=body.idempotency_key,
             )
+
+    @app.post("/v1/conversations/{conversation_id}/turns", status_code=202)
+    def submit_turn(conversation_id: str, body: ConversationAppend, auth=auth_dependency):
+        ctx = context(auth)
+        with _errors():
+            conv = _present(conversations.get(ctx, conversation_id))
+            if auth.is_operator or conv.owner != ctx.principal.id or conv.status != "active":
+                raise MemoryDeniedError("policy_denied", "turn requires active conversation owner")
+        if len(body.message.content) > config.max_task_chars:
+            raise HTTPException(
+                422, detail=error_body(422, "task exceeds the resource profile limit"),
+            )
+
+        payload = canonical_json(["conversation-turn", conversation_id,
+                                  body.message.model_dump(mode="json")]).encode()
+        key = "turn-" + hashlib.sha256(body.idempotency_key.encode()).hexdigest()
+        status, original = rt.claim_submission(
+            auth, key, payload, uuid4().hex, conversation=True,
+        )
+        if status == "conflict":
+            raise HTTPException(409, detail=error_body(409))
+        assert original is not None
+
+        def execute_turn(run_id, lease_owner, execute, system_prompt, cancel):
+            binding = resolve_binding(
+                store=rt.store, project_store=projects, conversation_store=conversations,
+                run_id=run_id, conversation_id=conversation_id, principal_id=ctx.principal.id,
+                supervisor_id=lease_owner, project_id=conv.project_id,
+            )
+            if binding.lease_owner != lease_owner:
+                raise MemoryDeniedError("policy_denied", "conversation worker lease changed")
+            return runner.execute_turn(
+                binding, body.message, idempotency_key=key, executor=execute,
+                system_prompt=system_prompt, cancel=cancel,
+            )
+
+        if status == "created" or rt.store.get(original) is None:
+            try:
+                rt.submit_run(run_id=original, task=body.message.content, agent=None,
+                              auth=auth, conversation_turn=execute_turn)
+            except RuntimeError:
+                raise HTTPException(429, detail=error_body(429, "run queue full")) from None
+        return {"run_id": original, "idempotent": status == "replay"}
 
     @app.get("/v1/memories")
     def list_memory(project_id: Project = None, limit: Page = 10, offset: Offset = 0,

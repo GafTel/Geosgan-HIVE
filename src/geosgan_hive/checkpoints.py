@@ -1436,6 +1436,7 @@ class CheckpointStore:
         model: str,
         config_json: str = "",
         root_task_id: str | None = None,
+        persist_mode: PersistMode | None = None,
     ) -> RunCheckpoint:
         now = self.now_iso()
         with self._lock, self._conn:
@@ -1450,7 +1451,7 @@ class CheckpointStore:
                 (
                     run_id,
                     ExecutionState.RUNNING.value,
-                    self.persist_mode.value,
+                    (persist_mode or self.persist_mode).value,
                     task,
                     agent,
                     model,

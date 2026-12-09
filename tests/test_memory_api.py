@@ -134,3 +134,69 @@ async def test_archive_then_delete_is_revision_bound_and_scoped(tmp_path, monkey
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_conversation_turn_persists_scoped_history_and_replays(tmp_path, monkeypatch):
+    import json
+
+    import anyio
+
+    from geosgan_hive.llm import FakeLLM
+
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True})
+    calls = []
+
+    def llm_factory(agent):
+        def respond(messages):
+            calls.append((agent, [message.content for message in messages]))
+            if agent != "supervisor":
+                return "specialist result"
+            if len(calls) == 1:
+                return json.dumps({"next": "researcher"})
+            return json.dumps({"next": "FINISH", "answer": "stored answer"})
+
+        return FakeLLM(handler=respond)
+
+    rt.llm_factory = llm_factory
+    try:
+        async with (make_client(rt, token=CL_TOK) as owner,
+                    make_client(rt, token=CL2_TOK) as other,
+                    make_client(rt, token=OP_TOK) as operator):
+            created = await owner.post("/v1/conversations", json={"title": "Private"})
+            url = f"/v1/conversations/{created.json()['conversation_id']}"
+            prior = await owner.post(f"{url}/messages", json={
+                "message": {"content": "private history marker"},
+                "idempotency_key": "prior-message",
+            })
+            assert prior.status_code == 201
+            body = {"message": {"content": "current task marker"}, "idempotency_key": "first-turn"}
+            assert (await other.post(f"{url}/turns", json=body)).status_code == 404
+            assert (await operator.post(f"{url}/turns", json=body)).status_code == 404
+            submitted = await owner.post(f"{url}/turns", json=body)
+            assert submitted.status_code == 202, submitted.text
+            run_id = submitted.json()["run_id"]
+            with anyio.fail_after(10):
+                while run_id in rt._active:
+                    await anyio.sleep(0.01)
+            checkpoint = rt.store.get(run_id)
+            assert checkpoint.state.value == "completed"
+            assert checkpoint.persist_mode.value == "metadata_only"
+            assert checkpoint.transcript_json is None
+            history = (await owner.get(f"{url}/messages")).json()["messages"]
+            assert [message["content"] for message in history] == [
+                "private history marker", "current task marker", "stored answer",
+            ]
+            assert history[-1]["run_id"] == run_id
+            assert any("private history marker" in part for part in calls[0][1])
+            assert sum(part.count("current task marker") for part in calls[0][1]) == 1
+            specialist = next(parts for agent, parts in calls if agent == "researcher")
+            assert all("private history marker" not in part for part in specialist)
+            replay = await owner.post(f"{url}/turns", json=body)
+            assert replay.json() == {"run_id": run_id, "idempotent": True}
+            body["message"]["content"] = "changed task"
+            assert (await owner.post(f"{url}/turns", json=body)).status_code == 409
+            assert len(calls) == 3
+    finally:
+        rt.shutdown()
+        rt.store.close()
