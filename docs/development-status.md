@@ -340,3 +340,6 @@ create a reviewed summary, then migrated and redacted it with b156760.
 The older runtime refused the migrated database and recovered the original
 summary from the pre-migration backup. Evidence is in `lineage/rollback.log`
 and `lineage/demos/summary.log`.
+
+The complete offline regression on the locked installed b156760 package finished
+with 1440 passed, 16 warnings in 435.31s (0:07:15) Subsequent commits update documentation.
