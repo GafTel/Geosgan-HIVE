@@ -661,6 +661,21 @@ def test_expired_sweep_bounded_and_audited(tmp_path):
     assert n == 3
 
 
+
+def test_future_records_do_not_starve_expiration_sweep(tmp_path):
+    now = [NOW]
+    _, store, _ = make_pair(tmp_path, clock=lambda: now[0],
+                            limits=MemoryLimits(sweep_batch=1))
+    future = store.create(ALICE(), {"memory_type": "semantic", "content": "future",
+                                   "retention": "expiring", "expires_in_seconds": 600})
+    due = store.create(ALICE(), {"memory_type": "semantic", "content": "due",
+                                "retention": "expiring", "expires_in_seconds": 10})
+    now[0] += timedelta(seconds=30)
+    assert store.sweep_expired(OP()) == 1
+    assert store.get(OP(), due.memory_id).state is LifecycleState.EXPIRED
+    assert store.get(OP(), future.memory_id).state is LifecycleState.ACTIVE
+
+
 def test_quota_limits_atomic_and_explicit(tmp_path):
     limits = MemoryLimits(max_records_per_owner=2, max_records_global=3,
                           max_audit_rows=5, max_revisions_per_memory=2, max_list=1)

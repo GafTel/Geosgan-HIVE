@@ -1121,7 +1121,8 @@ class MemoryStore:
         with self._txn() as conn:
             rows = conn.execute(
                 "SELECT memory_id FROM memories WHERE state IN ('active','archived') "
-                "AND expires_at IS NOT NULL LIMIT ?", (batch,)
+                "AND julianday(expires_at) <= julianday(?) "
+                "ORDER BY julianday(expires_at), memory_id LIMIT ?", (self._now_iso(), batch)
             ).fetchall()
             for r in rows:
                 rec = self._load_record(conn, r["memory_id"])

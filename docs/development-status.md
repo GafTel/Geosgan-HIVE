@@ -153,3 +153,19 @@ Oversized required input is rejected before model dispatch. Optional history
 framing is omitted if it cannot fit, and truncation is reported. The M5 suite
 passed 23 tests. The next engineering task remains durable conversation turns
 through the existing binding and lease checks.
+
+## Conversation integration branch
+
+`feat/conversation-turns` starts from ba421c4. The expiration sweep selects
+due records before applying the batch cap, so future records cannot block
+purging due content. The new synthetic regression failed first and the
+combined M2/M7 suites passed 47 tests after the fix. The base checkout's
+installed tests passed 143 targeted memory, routing and zero-cost checks.
+Its full non-editable regression is running against the explicitly rebuilt
+package in `/workspace/hive-mission-evidence/security-ba421c4/pytest.log`.
+
+Next implement an authenticated conversation-turn submission that uses
+M5 to verify conversation ownership and the active supervisor lease.
+Persist the response under that lease before terminal completion. Verify
+cross-owner rejection, role integrity, duplicate submissions and cancellation
+without relaxing the existing zero-cost gate.
