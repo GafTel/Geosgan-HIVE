@@ -191,3 +191,8 @@ The exact locked installed regression at ba421c4 completed with 1,428 passed
 and 16 warnings in 424.01 seconds. The initially attempted regression was
 stopped after detecting an older same-version install, then rerun after an
 explicit package reinstall and source comparison.
+
+The locked installed conversation-retention regression completed with 1,429
+passed and 16 warnings in 433.68 seconds. The source matched the installed
+runtime at f6ac0ba. Subsequent commits only changed documentation. The
+installed memory integration demo passed with a scripted offline executor.
