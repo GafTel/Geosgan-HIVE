@@ -175,3 +175,14 @@ SQLite interprets a negative LIMIT as unlimited. The tested rejection leaves
 the due record available to a valid bounded sweep. The corrected M2/M7
 regression run again passed all 47 tests. Keep the GitHub write blocker and
 quota recovery limitation above when continuing.
+
+The Linux isolation probe and its host-specific limits are in
+[the threat model](threat-model.md). The latest runtime changes on this
+branch are f6ac0ba. Subsequent commits update documentation. The full
+installed regression for the same runtime is in
+`/workspace/hive-mission-evidence/conversation-recovery/pytest.log`.
+If interrupted, rebuild with
+`uv sync --locked --no-editable --all-extras --reinstall-package geosgan-hive`.
+The package version is unchanged across checkpoints, so check that the
+installed source reflects the selected revision before running
+`python -m pytest -q -o pythonpath= -m "not integration"` in the locked venv.
