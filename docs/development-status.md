@@ -425,3 +425,12 @@ controls and release qualification. No official quota balance or reset
 time is exposed. The existing one-time check remains subject to official
 quota and matching-workspace verification. Manual continuation did not
 establish automatic quota recovery.
+
+The complete installed e4157e9 regression passed 1,442 tests with 16
+warnings. The wheel and normalized sdist rebuilt byte for byte.
+Fedora 44 x86-64 with Python 3.12.16 passed the offline user-level wheel
+install, API dependency check and CLI smoke from an empty directory.
+This was a network-disabled container test. Chromium Headless Shell
+151.0.7922.34 passed the same local smoke as system Chromium. GitHub
+still reported the 400-pixel root scroll width on its 390-pixel viewport;
+a16073f adds diagnostics for the remotely reproducible discrepancy.
