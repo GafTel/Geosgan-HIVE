@@ -87,7 +87,19 @@ try {
       const elements = [...document.querySelectorAll("body *")]
         .filter(node => node.getClientRects().length && node.getBoundingClientRect().right > viewport)
         .slice(0, 12).map(node => node.id || node.tagName);
-      return width > viewport || elements.length ? { viewport, width, elements } : null;
+      if (width <= viewport && !elements.length) return null;
+      const controls = [...document.querySelectorAll("body, main, aside, section, form, select")]
+        .filter(node => node.getClientRects().length)
+        .map(node => ({
+          name: node.id || node.tagName,
+          width: node.clientWidth,
+          scroll: node.scrollWidth,
+          right: Math.round(node.getBoundingClientRect().right),
+        }));
+      return {
+        viewport, width, elements, controls, inner: window.innerWidth,
+        visual: window.visualViewport?.width, scale: window.visualViewport?.scale,
+      };
     });
     if (overflow) throw new Error(`The mobile ${view} layout overflows: ${JSON.stringify(overflow)}`);
   }
