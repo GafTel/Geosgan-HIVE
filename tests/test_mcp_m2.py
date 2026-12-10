@@ -633,11 +633,13 @@ def test_malformed_and_sse_and_oversize(tmp_path, mcp_http_server):
         with pytest.raises(McpClientError):  # malformed JSON-RPC frame -> clean failure
             await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
     anyio.run(go)
-    # SSE-framed response parses through the secure transport (streaming works)
+    # Give the successful SSE handshake the normal deadline. The shortened
+    # fixture deadline is only for the malformed reply, which the SDK discards.
     McpFixtureHandler.mode = "sse"
+    mgr2, store2, run_id2, lease2 = make_manager(tmp_path, reg, port=mcp_http_server)
 
     async def go2():
-        sess = await mgr.open("t1", run_id=run_id, lease_owner="w1", lease_generation=lease)
+        sess = await mgr2.open("t1", run_id=run_id2, lease_owner="w1", lease_generation=lease2)
         assert set(sess.bindings) == {"echo"}
         await sess.close()
     anyio.run(go2)

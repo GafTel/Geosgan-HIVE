@@ -58,3 +58,9 @@ ENOSYS on this execution path. Neither result qualifies a worker policy.
 AppArmor and native mobile sandboxing remain unverified. Keep the existing
 production tool and parser restrictions while evaluating a repeatable
 capability probe and bounded worker launch.
+
+## Sensitive memory protection
+
+The sensitive-note release gates, storage and restore evidence, and
+encryption option review are in the dedicated audit.
+[Sensitive memory audit](sensitive-memory-audit.md)
