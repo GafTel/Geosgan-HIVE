@@ -101,3 +101,10 @@ the whole transfer before committing any records. It applies the configured
 request limit, destination checks, expiration rules and quota. Imported
 records are unverified and owned by the operator. Repeating the same
 transfer to the same destination returns the original record IDs.
+
+## Searching memories
+
+Select **Personal** or a project in the Memory panel and submit a search term.
+Results use the server's scoped retrieval rules and show up to ten matching
+excerpts. Changing scope or refreshing the memory list clears the previous
+results. A response from a superseded search cannot repopulate the list.

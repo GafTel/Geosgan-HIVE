@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const ui = { token: "", generation: 0, view: "runs", run: null, timer: null,
-  conversation: null, pendingTurn: null, cursor: 0, capabilities: null };
+  conversation: null, pendingTurn: null, memorySearch: 0, cursor: 0, capabilities: null };
 const liveStates = new Set(["queued", "running"]);
 
 function announce(message = "") { byId("status").textContent = message; }
@@ -81,6 +81,7 @@ function lock() {
   ui.run = null;
   ui.conversation = null;
   ui.pendingTurn = null;
+  clearMemorySearch();
   ui.capabilities = null;
   for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
     "conversation-list", "conversation-history", "attachment-list", "memory-list", "approval-list", "agent-list"]) {
@@ -106,6 +107,7 @@ function lock() {
 }
 
 async function selectView(view) {
+  if (ui.view === "memories" && view !== "memories") clearMemorySearch();
   ui.view = view;
   clearTimeout(ui.timer);
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -275,7 +277,15 @@ async function refreshAttachments(conversationId) {
   }), "No files attached.");
 }
 
+function clearMemorySearch() {
+  ui.memorySearch += 1;
+  byId("search-memory").reset();
+  byId("memory-search-results").replaceChildren();
+  byId("memory-search-results").hidden = true;
+}
+
 async function refreshMemory() {
+  clearMemorySearch();
   byId("import-memory").hidden = !ui.capabilities.operator;
   const project = byId("memory-project").value;
   const memories = await request("/v1/memories" +
@@ -474,6 +484,24 @@ onForm("create-memory", async () => {
   } });
   byId("memory-content").value = "";
   await refreshMemory();
+});
+onForm("search-memory", async () => {
+  const project = byId("memory-project").value;
+  const text = byId("memory-query").value.trim();
+  if (!text || new TextEncoder().encode(text).length > 256) {
+    throw new Error("Enter a search term of up to 256 bytes.");
+  }
+  const search = ++ui.memorySearch;
+  byId("memory-search-results").hidden = true;
+  byId("memory-search-results").replaceChildren();
+  const suffix = project ? `?project_id=${encodeURIComponent(project)}` : "";
+  const result = await request(`/v1/memories/search${suffix}`, { method: "POST", data: { text } });
+  if (search !== ui.memorySearch || ui.view !== "memories") return;
+  list("memory-search-results", result.candidates.map((memory) =>
+    row(memory.memory_type, element("pre", memory.content))), "No matches in this scope.");
+  byId("memory-search-results").hidden = false;
+  announce(result.diagnostics.deadline_hit ? "Search reached its time limit." :
+    `${result.candidates.length} results shown.`);
 });
 onForm("import-memory", async () => {
   const file = byId("memory-transfer").files[0];

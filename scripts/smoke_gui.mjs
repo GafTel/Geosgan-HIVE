@@ -80,6 +80,19 @@ try {
   await memoryList.getByLabel("Edit memory text").fill("Revised offline memory.");
   await memoryList.getByRole("button", { name: "Save changes" }).click();
   await memoryList.getByText("Revised offline memory.", { exact: true }).waitFor();
+  const searchResults = page.getByRole("list", { name: "Search results" });
+  await page.getByLabel("Search selected scope").fill("Revised");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await searchResults.getByText("Revised offline memory.", { exact: true }).waitFor();
+  const memoryScope = page.locator("#memory-project");
+  await memoryScope.selectOption({ label: "Offline smoke project" });
+  await searchResults.waitFor({ state: "hidden" });
+  await page.getByLabel("Search selected scope").fill("Revised");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await searchResults.getByText("No matches in this scope.", { exact: true }).waitFor();
+  await memoryScope.selectOption({ label: "Personal" });
+  await memoryList.getByText("Revised offline memory.", { exact: true }).waitFor();
+
 
   if (await page.getByLabel("Memory transfer file").isVisible()) {
     throw new Error("A regular client can see the operator import form");
