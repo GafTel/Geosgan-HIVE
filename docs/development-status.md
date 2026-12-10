@@ -367,3 +367,31 @@ passes, push the attachment branch and open a stacked draft against
 failures. The next local workflow is revision-bound memory editing that
 preserves retention and provenance. Official quota regeneration telemetry
 is still unavailable.
+
+## Checkpoint 14 — verified attachments and controlled suspension
+
+The attachment commit dd6fb46 passed 1,441 installed Linux offline tests
+with 16 warnings. Chromium passed upload, download and removal. Draft PR
+#10 remote CI passed Windows Python 3.12, Linux Python 3.12 and 3.13,
+and distribution smoke on Windows, Linux and macOS. Its push workflow
+failed Python 3.11 in document-worker tests with truncated bytecode
+and failed the browser job on mobile horizontal overflow. Commit 33130d3
+disables bytecode writes in the capped worker and fixes narrow layout
+wrapping. Qualification logs are under
+`/workspace/hive-mission-evidence/attachments/ci-fixes/`.
+
+The Goal remains active. Remaining OpenAI quota and official reset
+timestamps are unavailable. The 90% development and 10% reserve are
+planning targets. This window ended with a conservative work batch.
+A one-time native follow-up for 2026-12-10 12:59:14 UTC was confirmed
+enabled on the originating chat with inherited environment selection.
+It can resume development only after verifying recovery and workspace
+access. Scheduled execution and quota recovery remain unverified.
+
+Next collect CI for the stacked attachment PR and fix failures before
+qualification. Then resume the uncommitted text-edit work in
+`/workspace/geosgan-hive-memory-edit`, branched from 00a3b7f. Its
+two-file API/store patch is preserved as `memory-edit-wip.patch`
+in the attachments evidence directory. Integrate the verified CI fixes
+before finishing UI and tests. If the scheduled run cannot verify quota
+recovery, resume this Goal manually after the usage display shows access.
