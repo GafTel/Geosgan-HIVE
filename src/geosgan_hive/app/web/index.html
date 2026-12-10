@@ -128,6 +128,12 @@
           <input id="memory-transfer" type="file" accept=".json,application/json" required>
           <button type="submit">Import into selected scope</button>
         </form>
+        <form id="search-memory" class="surface" role="search" aria-label="Search memory">
+          <label for="memory-query">Search selected scope</label>
+          <input id="memory-query" type="search" required maxlength="256">
+          <button type="submit">Search</button>
+        </form>
+        <ul id="memory-search-results" class="records" aria-label="Search results" hidden></ul>
         <ul id="memory-list" class="records"></ul>
       </section>
 

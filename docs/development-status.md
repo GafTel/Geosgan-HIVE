@@ -465,3 +465,33 @@ project isolation and accessible results. The quota reserve remains
 a planning target because no official balance is exposed.
 
 The full installed offline regression finished with 1443 passed, 16 warnings in 308.45s (0:05:08)
+
+## Checkpoint 17 — scoped workspace search and warning review
+
+Manual continuation resumed the Goal at fd12b7a. The current revisions of
+PRs #11, #12 and #13 had passed all eight jobs. The earlier failed browser
+log showed the 390-pixel viewport had a 400-pixel sidebar scroll width.
+The navigation wrap fix is already in those branches. No rerun was needed.
+
+Runtime 0726a5f exposes the bounded server search within the selected
+personal or project scope. It clears results on scope changes and memory
+refresh, and discards superseded responses. Installed Chromium verified a
+personal match and its absence in the project scope. Forty targeted tests,
+all 17 offline demonstrations and clean installs passed. All 86 package
+source and asset files matched the checkout. The wheel and normalized sdist
+rebuilt byte for byte. Evidence is in
+`/workspace/hive-mission-evidence/memory-search/`.
+
+The test now asserts the intended duplicate-ZIP-member warning. Remaining
+Pydantic ReadOnly diagnostics are from dependency TypedDict schemas
+(Pydantic 2.14.4 and LiteLLM 1.113.0) and remain visible.
+The project is public and the workflow uses standard GitHub-hosted runner
+labels. Account-wide billing totals are unavailable here.
+
+Next collect CI for the stacked search draft and continue the remaining
+workspace controls against the verified security boundaries. The verified
+quota balance and official reset timestamp are unavailable. The 90/10
+reserve remains a planning target. This manually resumed batch does not
+verify automatic quota recovery.
+
+The full installed offline regression finished with 1443 passed, 15 warnings in 299.11s (0:04:59)

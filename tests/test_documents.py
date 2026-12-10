@@ -383,7 +383,8 @@ def test_zip_guard_rejects_bomb_traversal_dupes_encrypted_bzip2(tmp_path):
     p = tmp_path / "dup.xlsx"
     with zipfile.ZipFile(p, "w") as zf:
         zf.writestr("a.xml", b"<a/>")
-        zf.writestr("a.xml", b"<a/>")
+        with pytest.warns(UserWarning, match=r"Duplicate name: 'a\.xml'"):
+            zf.writestr("a.xml", b"<a/>")
     with pytest.raises(ZipGuardError, match="duplicate"):
         check_zip(p.read_bytes(), ZipCaps())
     p = tmp_path / "enc.xlsx"
