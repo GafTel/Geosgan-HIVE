@@ -85,3 +85,10 @@ file stays in the conversation panel until explicitly downloaded or removed.
 Model prompts and tools have no automatic access to these bytes. Backups and
 copies already downloaded follow their own retention. SQLite storage follows
 the same at-rest protection limits as conversation history.
+
+## Editing memory text
+
+Open **Edit memory** on an active internal text record to revise its content.
+The editor checks the revision shown when you opened it. If another client
+saved a change first, reload the memory before trying again. Editing text
+preserves the record's owner, project, type, provenance and expiry.
