@@ -101,6 +101,15 @@
                 <button type="submit" id="run-conversation">Run turn</button>
               </div>
             </form>
+            <section id="attachments" hidden aria-labelledby="attachments-title">
+              <h3 id="attachments-title">Private attachments</h3>
+              <form id="upload-attachment" class="surface" hidden>
+                <label for="attachment-file">File (up to 256 KiB)</label>
+                <input id="attachment-file" type="file" required>
+                <div class="actions"><button type="submit">Attach file</button></div>
+              </form>
+              <ul id="attachment-list" class="records"></ul>
+            </section>
           </section>
         </div>
       </section>

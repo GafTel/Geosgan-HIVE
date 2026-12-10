@@ -13,7 +13,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; min-width: 18rem; }
+body { margin: 0; }
 .topbar, .session, .brand, .actions { display: flex; align-items: center; gap: .75rem; }
 .topbar {
   min-height: 4.5rem;
@@ -35,18 +35,18 @@ h1 { margin: .5rem 0 1.1rem; font-size: clamp(1.65rem, 3vw, 2.55rem); line-heigh
 h2 { font-size: 1.08rem; margin: 0 0 .75rem; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 1.15rem; margin-top: 1.25rem; }
 .surface, .records li { padding: 1rem; border: 1px solid var(--edge); border-radius: .65rem; background: var(--surface); }
-.records { display: grid; gap: .55rem; padding: 0; list-style: none; }
+.records { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; padding: 0; list-style: none; }
 .records li { min-width: 0; overflow-wrap: anywhere; }
 label { display: block; font-weight: 600; margin-bottom: .35rem; }
 input, textarea, select, button { font: inherit; border-radius: .38rem; }
-input, textarea, select { background: var(--canvas); color: var(--text); border: 1px solid var(--edge); padding: .6rem .7rem; width: 100%; }
+input, textarea, select { background: var(--canvas); color: var(--text); border: 1px solid var(--edge); padding: .6rem .7rem; width: 100%; min-width: 0; }
 textarea { resize: vertical; }
 form > input, form > textarea, form > select { margin-bottom: .9rem; }
 .checkbox input { width: auto; margin: 0 .4rem 0 0; }
 button { min-height: 2.65rem; padding: .45rem .8rem; border: 1px solid var(--gold); background: var(--gold); color: #242014; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .55; cursor: wait; }
 button.quiet, nav button { background: transparent; color: var(--text); border-color: var(--edge); }
-nav button { text-align: left; }
+nav button { text-align: left; min-width: 0; overflow-wrap: anywhere; }
 nav button[aria-current] { border-color: var(--gold); color: var(--gold); }
 button:hover:not(:disabled) { filter: brightness(1.14); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
@@ -55,8 +55,11 @@ pre { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { flex-wrap: wrap; }
 #login .actions { flex-wrap: nowrap; }
 @media (max-width: 47rem) {
-  .workspace, .columns { grid-template-columns: 1fr; }
+  .workspace, .columns { grid-template-columns: minmax(0, 1fr); }
+  .topbar, .session { flex-wrap: wrap; }
+  .panel { overflow-x: clip; overflow-wrap: anywhere; }
+  #login .actions { flex-wrap: wrap; }
   .sidebar { border-inline-end: 0; border-bottom: 1px solid var(--edge); padding-bottom: .75rem; }
-  nav { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); }
+  nav { grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); }
   nav button { text-align: center; }
 }

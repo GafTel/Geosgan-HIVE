@@ -53,6 +53,22 @@ try {
   await page.locator("#conversation-history").getByText("An offline durable turn.").waitFor();
   await page.locator("#conversation-history").getByText("e2e done").waitFor();
 
+  await page.getByLabel("File (up to 256 KiB)").setInputFiles({
+    name: "offline.txt", mimeType: "text/plain", buffer: Buffer.from("private offline attachment"),
+  });
+  await page.getByRole("button", { name: "Attach file" }).click();
+  const attachment = page.locator("#attachment-list").getByRole("listitem").filter({
+    hasText: "offline.txt",
+  });
+  await attachment.waitFor();
+  const downloaded = page.waitForEvent("download");
+  await attachment.getByRole("button", { name: "Download" }).click();
+  const file = await downloaded;
+  if (file.suggestedFilename() !== "offline.txt") throw new Error("Unexpected attachment filename");
+  page.once("dialog", dialog => dialog.accept());
+  await attachment.getByRole("button", { name: "Remove" }).click();
+  await page.locator("#attachment-list").getByText("No files attached.").waitFor();
+
 
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   await page.getByLabel("Memory text").fill("An offline workspace memory.");
@@ -63,9 +79,34 @@ try {
     await page.screenshot({ path: process.env.HIVE_GUI_SCREENSHOT, fullPage: true });
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
-    throw new Error("The mobile layout overflows horizontally");
+  for (const view of ["Memory", "Conversations", "Runs"]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    const overflow = await page.evaluate(() => {
+      const viewport = document.documentElement.clientWidth;
+      const width = document.documentElement.scrollWidth;
+      const elements = [...document.querySelectorAll("body *")]
+        .filter(node => node.getClientRects().length && node.getBoundingClientRect().right > viewport)
+        .slice(0, 12).map(node => node.id || node.tagName);
+      if (width <= viewport && !elements.length) return null;
+      const controls = [...document.querySelectorAll("body, main, aside, section, form, select")]
+        .filter(node => node.getClientRects().length)
+        .map(node => ({
+          name: node.id || node.tagName,
+          width: node.clientWidth,
+          scroll: node.scrollWidth,
+          right: Math.round(node.getBoundingClientRect().right),
+        }));
+      return {
+        viewport, width, elements, controls, inner: window.innerWidth,
+        visual: window.visualViewport?.width, scale: window.visualViewport?.scale,
+      };
+    });
+    if (overflow) throw new Error(`The mobile ${view} layout overflows: ${JSON.stringify(overflow)}`);
   }
+  await page.setViewportSize({ width: 320, height: 844 });
+  const navOverflow = await page.getByRole("navigation", { name: "Workspace sections" })
+    .evaluate(node => node.scrollWidth > node.clientWidth);
+  if (navOverflow) throw new Error("The narrow workspace navigation overflows");
   await page.getByRole("button", { name: "Lock", exact: true }).click();
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {

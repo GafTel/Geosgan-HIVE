@@ -22,10 +22,12 @@ import hashlib
 import json
 import sqlite3
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from ..checkpoints import SCHEMA_VERSION, CheckpointStore
 from .audit import MemoryAuditOutcome
@@ -86,6 +88,12 @@ _CONV_COLS = ("conversation_id", "owner", "project_id", "status", "title",
               "integrity_sha256")
 _MSG_COLS = ("message_id", "conversation_id", "seq", "role", "author", "content",
              "run_id", "status", "created_at", "integrity_sha256")
+
+
+MAX_ATTACHMENT_BYTES = 256 * 1024
+MAX_ATTACHMENTS_PER_CONVERSATION = 8
+MAX_ATTACHMENTS_PER_DATABASE = 256
+_ATTACHMENT_FIELDS = "attachment_id, name, length(content) AS size, sha256, created_at"
 
 
 class ConversationStore:
@@ -623,6 +631,99 @@ class ConversationStore:
                          (f"msg_count:{conversation_id}", f"hist_bytes:{conversation_id}"))
             self._audit(conn, ctx, operation.value, MemoryAuditOutcome.ALLOWED, "deleted",
                         conversation_id=conversation_id, integrity_sha256=rec.integrity_sha256)
+
+    def _attachment_scope(
+        self, conn: sqlite3.Connection, ctx: MemoryActorContext, conversation_id: str,
+    ) -> ConversationRecord:
+        conv = self._load_conversation(conn, conversation_id)
+        if (ctx.principal.kind not in ("client", "user") or conv.owner != ctx.principal.id
+                or (conv.project_id and self._role_of(conn, ctx.principal.id, conv.project_id)
+                    is None)):
+            raise MemoryDeniedError("policy_denied", "attachment requires conversation ownership")
+        return conv
+
+    def add_attachment(
+        self, ctx: MemoryActorContext, conversation_id: str, name: str, content: bytes,
+    ) -> dict[str, Any]:
+        self._check_enabled()
+        if (not name.strip() or name.strip() in (".", "..") or len(name.encode()) > 180
+                or any(c in "/\\:" or unicodedata.category(c).startswith("C") for c in name)):
+            raise MemoryValidationError("invalid attachment filename")
+        if not 0 < len(content) <= MAX_ATTACHMENT_BYTES:
+            raise MemoryValidationError("invalid attachment size")
+        with self._txn() as conn:
+            conv = self._attachment_scope(conn, ctx, conversation_id)
+            if conv.status is not ConversationStatus.ACTIVE:
+                raise MemoryDeniedError("policy_denied", "conversation is archived")
+            if conv.project_id:
+                self._require_active_project(conn, conv.project_id)
+            count = conn.execute(
+                "SELECT COUNT(*) FROM conversation_attachments WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) FROM conversation_attachments").fetchone()[0]
+            if count >= MAX_ATTACHMENTS_PER_CONVERSATION or total >= MAX_ATTACHMENTS_PER_DATABASE:
+                raise MemoryQuotaError("attachment quota exceeded")
+            attachment_id = f"att_{uuid4().hex}"
+            sha256 = hashlib.sha256(content).hexdigest()
+            created_at = self._now_iso()
+            conn.execute(
+                "INSERT INTO conversation_attachments "
+                "(attachment_id, conversation_id, name, content, sha256, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (attachment_id, conversation_id, name, content, sha256, created_at),
+            )
+            self._audit(conn, ctx, "attachment_add", MemoryAuditOutcome.ALLOWED, "created",
+                        conversation_id=conversation_id)
+            return {"attachment_id": attachment_id, "name": name, "size": len(content),
+                    "sha256": sha256, "created_at": created_at}
+
+    def list_attachments(self, ctx: MemoryActorContext, conversation_id: str) -> dict[str, Any]:
+        self._check_enabled()
+        with self._read_txn() as conn:
+            conv = self._attachment_scope(conn, ctx, conversation_id)
+            rows = conn.execute(
+                f"SELECT {_ATTACHMENT_FIELDS} FROM conversation_attachments "
+                "WHERE conversation_id=? ORDER BY created_at, attachment_id",
+                (conversation_id,),
+            )
+            writable = conv.status is ConversationStatus.ACTIVE
+            if writable and conv.project_id:
+                project = conn.execute("SELECT status FROM projects WHERE project_id=?",
+                                       (conv.project_id,)).fetchone()
+                writable = project is not None and project["status"] == ProjectStatus.ACTIVE.value
+            return {"items": [dict(row) for row in rows], "writable": writable}
+
+    def get_attachment(
+        self, ctx: MemoryActorContext, conversation_id: str, attachment_id: str,
+    ) -> tuple[str, bytes]:
+        self._check_enabled()
+        with self._read_txn() as conn:
+            self._attachment_scope(conn, ctx, conversation_id)
+            row = conn.execute(
+                "SELECT name, content, sha256 FROM conversation_attachments "
+                "WHERE conversation_id=? AND attachment_id=?", (conversation_id, attachment_id),
+            ).fetchone()
+            if row is None:
+                raise MemoryNotFoundError("attachment unavailable")
+            if hashlib.sha256(row["content"]).hexdigest() != row["sha256"]:
+                raise MemoryCorruptionError("attachment integrity check failed")
+            return row["name"], row["content"]
+
+    def delete_attachment(
+        self, ctx: MemoryActorContext, conversation_id: str, attachment_id: str,
+    ) -> None:
+        self._check_enabled()
+        with self._txn() as conn:
+            self._attachment_scope(conn, ctx, conversation_id)
+            deleted = conn.execute(
+                "DELETE FROM conversation_attachments WHERE conversation_id=? AND attachment_id=?",
+                (conversation_id, attachment_id),
+            )
+            if not deleted.rowcount:
+                raise MemoryNotFoundError("attachment unavailable")
+            self._audit(conn, ctx, "attachment_delete", MemoryAuditOutcome.ALLOWED, "deleted",
+                        conversation_id=conversation_id)
 
     # ---- messages -------------------------------------------------------------
 

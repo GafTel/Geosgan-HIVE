@@ -68,3 +68,20 @@ with dependencies occupied about 305 MiB under `du -sh` on this host. A
 headless Chromium desktop run with a different scripted model took 409 ms.
 Local model loading, real inference, battery use and Windows/Fedora
 performance still need hardware-specific measurements.
+
+## Private conversation attachments
+
+Conversation owners can attach, download and remove local files from the
+conversation panel. The maximum is 256 KiB per nonempty file, eight files
+per conversation and 256 files per database. API request and response limits
+can reduce the effective file size. Archived conversations allow download
+and removal of existing attachments. Removing an archived conversation
+removes its attachments from live storage.
+
+Attachments are private to the conversation owner, subject to current project
+membership. They are stored as bytes in the local SQLite database. Downloads
+use a generic binary media type and a verified content digest. An uploaded
+file stays in the conversation panel until explicitly downloaded or removed.
+Model prompts and tools have no automatic access to these bytes. Backups and
+copies already downloaded follow their own retention. SQLite storage follows
+the same at-rest protection limits as conversation history.

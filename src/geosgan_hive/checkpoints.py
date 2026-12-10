@@ -26,6 +26,19 @@ from .errors import CheckpointError, QuotaExhaustedError
 #: v16 preserves reviewed consolidation dependencies across revision pruning.
 SCHEMA_VERSION = 16
 
+_ATTACHMENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversation_attachments (
+    attachment_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 262144),
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_attachments
+    ON conversation_attachments (conversation_id, created_at, attachment_id);
+"""
+
 _CONSOLIDATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory_consolidation_edges (
     source_id TEXT NOT NULL,
@@ -1045,6 +1058,8 @@ class CheckpointStore:
                             "incompatible store"
                         )
                     v += 1
+            if SCHEMA_VERSION >= 16:
+                _exec_schema(self._conn, _ATTACHMENT_SCHEMA)
             # record the runtime FTS5 capability for this database
             self._conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('memory_fts5', ?) "
