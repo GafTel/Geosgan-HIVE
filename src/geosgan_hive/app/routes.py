@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
 from ..checkpoints import SCHEMA_VERSION, ExecutionState
+from ..memory.transfer import MAX_TRANSFER_BYTES
 from .runtime import ApiRuntime
 from .security import error_body
 
@@ -159,6 +160,7 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             "apis_enabled": list(hc.apis.enabled) if hc.apis else [],
             "documents_enabled": bool(hc.documents and hc.documents.enabled),
             "memory_enabled": cfg.memory_enabled,
+            "memory_import_max_bytes": min(cfg.max_body_bytes, MAX_TRANSFER_BYTES),
             "mcp": {"configured": bool(hc.mcp and hc.mcp.enabled),
                     "production_dispatch": False,  # blocked in this release
                     "arbitrary_stdio": False},

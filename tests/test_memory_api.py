@@ -414,3 +414,41 @@ async def test_edit_memory_text_preserves_metadata_and_fences_revision(tmp_path,
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_memory_transfer_api_preserves_operator_authority_and_retry(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={
+        "memory_enabled": True, "max_body_bytes": 2048,
+    })
+    try:
+        async with (
+            make_client(rt, token=CL_TOK) as client,
+            make_client(rt, token=OP_TOK) as operator,
+        ):
+            capabilities = (await operator.get("/v1/capabilities")).json()
+            assert capabilities["memory_import_max_bytes"] == 2048
+            created = await client.post("/v1/memories", json={
+                "memory_type": "semantic",
+                "content": "Portable test memory",
+            })
+            assert created.status_code == 201
+            exported = await client.post("/v1/memories/export", json={
+                "ids": [created.json()["memory_id"]],
+            })
+            assert exported.status_code == 200
+            path = "/v1/memories/import"
+            assert (await client.post(path, content=exported.content)).status_code == 403
+            assert (await operator.post(path, content=b"{}")).status_code == 422
+            assert (await operator.post(path, content=b"x" * 2049)).status_code == 413
+            imported = await operator.post(path, content=exported.content)
+            assert imported.status_code == 201
+            [memory_id] = imported.json()["memory_ids"]
+            assert memory_id != created.json()["memory_id"]
+            assert (await client.get(f"/v1/memories/{memory_id}")).status_code == 404
+            record = (await operator.get(f"/v1/memories/{memory_id}")).json()
+            assert record["content"] == "Portable test memory" and record["trust"] == "unverified"
+            assert (await operator.post(path, content=exported.content)).json() == imported.json()
+    finally:
+        rt.shutdown()
+        rt.store.close()

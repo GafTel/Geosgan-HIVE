@@ -123,6 +123,11 @@
           <textarea id="memory-content" required rows="3" maxlength="16000"></textarea>
           <div class="actions"><button type="submit">Save memory</button></div>
         </form>
+        <form id="import-memory" class="surface" hidden>
+          <label for="memory-transfer">Memory transfer file</label>
+          <input id="memory-transfer" type="file" accept=".json,application/json" required>
+          <button type="submit">Import into selected scope</button>
+        </form>
         <ul id="memory-list" class="records"></ul>
       </section>
 
