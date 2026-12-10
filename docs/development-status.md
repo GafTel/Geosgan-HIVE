@@ -547,3 +547,22 @@ Next verify the audit draft's Windows and browser jobs, then continue
 the remaining workspace controls and release qualification. The Goal
 remains active. Official quota balance and reset timestamps remain
 unavailable and the 90/10 reserve remains a planning target.
+
+## Checkpoint 20 — optional encrypted backup runbook
+
+The Linux runbook uses age with the existing SQLite snapshot and restore
+functions. It introduces no runtime dependency, key storage, or change
+to the default plaintext behavior. The documented blocks passed a
+synthetic Debian 13 x86-64 drill with age 1.2.1 and Python 3.12.14.
+The drill checked wrong and missing identities, tampered ciphertext,
+authenticated invalid SQLite, no overwrite, staging cleanup, correct
+restore, and current-clock expiry after restore. It did not qualify
+filesystem encryption, secure erasure or other operating systems.
+The exact runbook extract, probe and result are under
+`/workspace/hive-mission-evidence/encrypted-backup/`.
+
+PR #16 browser CI passed in workflow 48659273901. Continue collecting
+its Windows and other remaining matrix results. Then continue the
+remaining workspace run controls while preserving explicit provider
+authorization. The Goal is active. The quota reserve remains a planning
+target while official balance and reset timestamps are unavailable.

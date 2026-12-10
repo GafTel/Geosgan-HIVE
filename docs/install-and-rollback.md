@@ -88,7 +88,8 @@ Avoid copying just the main file of an active WAL-mode database. Neither
 forgetting a memory nor uninstalling the app removes data from backup copies.
 To uninstall, stop the server and remove the dedicated virtual environment.
 Keep user state and backups until you decide to dispose of them separately.
-See [memory privacy controls](persistent-memory-engine-m7.md).
+See the privacy controls and the optional verified Linux backup workflow.
+[Memory privacy](persistent-memory-engine-m7.md) · [Encrypted backup runbook](encrypted-backup.md)
 
 ## Troubleshooting
 

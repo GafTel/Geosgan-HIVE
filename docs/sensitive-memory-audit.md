@@ -52,10 +52,11 @@ database it protects.
    expiry, and visual exposure in release and deployment guidance. Keep
    new encryption dependencies out of this candidate until their threat
    coverage and packaging are verified.
-2. Qualify an optional offline encrypted-backup runbook with synthetic data.
-   Test protected staging, wrong and missing keys, corrupt payloads, atomic
-   restore to a fresh path, and reapplication of retention and disposal after
-   restoring an older snapshot. Record the platform and tool versions.
+2. Use the optional Linux age runbook for environments with an independently
+   verified protected staging volume. The synthetic drill passed wrong and
+   missing key, corrupt payload, no-overwrite, clean staging, and restored
+   expiry checks. Memory-backed or volume encryption, physical erasure, and
+   other platforms were outside that drill. [Encrypted backup runbook](encrypted-backup.md)
 3. Before adding an application encryption mode, verify the key lifecycle
    across platforms, including missing vaults, locked vaults, rotation, key
    loss, rollback and cloud-free offline recovery. Use the existing SQLite
