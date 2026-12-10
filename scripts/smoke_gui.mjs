@@ -79,8 +79,11 @@ try {
     await page.screenshot({ path: process.env.HIVE_GUI_SCREENSHOT, fullPage: true });
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
-    throw new Error("The mobile layout overflows horizontally");
+  for (const view of ["Memory", "Conversations", "Runs"]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
+      throw new Error(`The mobile ${view} layout overflows horizontally`);
+    }
   }
   await page.getByRole("button", { name: "Lock", exact: true }).click();
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();

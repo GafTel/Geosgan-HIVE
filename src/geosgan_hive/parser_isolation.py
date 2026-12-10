@@ -425,7 +425,8 @@ class ParserWorkerPool:
         else:
             extra_paths = list(self._worker_extra_paths)
         argv = [
-            sys.executable, "-I", "-S", "-c", _WORKER_BOOTSTRAP,
+            # Resource-capped workers must never leave partial shared bytecode caches.
+            sys.executable, "-I", "-S", "-B", "-c", _WORKER_BOOTSTRAP,
             self._src_dir,
             json.dumps({"rlimits": self._rlimits_cfg(), "extra_paths": extra_paths,
                         "blocked_modules": self._worker_blocked}),

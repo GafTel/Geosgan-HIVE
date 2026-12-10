@@ -45,6 +45,7 @@ def test_ping_roundtrip_and_fixed_interpreter(tmp_path):
     assert r.ok and r.timed_out is False
     assert r.response["op"] == "ping"
     assert r.response["argv0"] == sys.executable  # fixed executable, not a shell
+    assert r.response["bytecode_writes"] is False
     assert r.duration < 20
 
 

@@ -80,7 +80,7 @@ def _read_input_capped(path: str, cap: int) -> bytes:
 
 def _op_ping(req: dict[str, Any]) -> dict[str, Any]:
     echo = str(req.get("echo", ""))[:256]
-    return {"echo": echo, "argv0": sys.executable}
+    return {"echo": echo, "argv0": sys.executable, "bytecode_writes": not sys.dont_write_bytecode}
 
 
 def _op_sha256(req: dict[str, Any]) -> dict[str, Any]:
