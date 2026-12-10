@@ -443,3 +443,25 @@ included the same change in ba868b6 and passed its installed Headless
 Shell smoke. All 17 offline examples passed on e4157e9. The next action
 is to collect both full remote matrices and continue the remaining
 workspace controls against the verified browser baseline.
+
+## Checkpoint 16 — operator memory transfer in the workspace
+
+Runtime d0fba76 adds the browser import form for operators, reusing the
+scoped memory transfer API. The client uses the effective server upload
+limit. Headless Chromium exported a record as a normal client and
+imported it under an operator principal. The targeted 51-test suite
+verified access, size, malformed input, restored text, unverified
+trust, and replay. The exact installed package matched 86 source and
+asset files. All 17 scripted examples passed. The unsigned wheel and
+normalized sdist rebuilt byte for byte and passed clean offline
+installation. Logs and hashes are in
+`/workspace/hive-mission-evidence/memory-import/`.
+
+Browser CI passed on the current attachment and editor drafts. Finish
+collecting the full remote matrices for PR #11 and PR #12 and qualify
+the stacked import draft. The next workspace action is to expose the
+existing bounded memory search for the selected scope and verify
+project isolation and accessible results. The quota reserve remains
+a planning target because no official balance is exposed.
+
+The full installed offline regression finished with 1443 passed, 16 warnings in 308.45s (0:05:08)
