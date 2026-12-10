@@ -46,7 +46,7 @@ form > input, form > textarea, form > select { margin-bottom: .9rem; }
 button { min-height: 2.65rem; padding: .45rem .8rem; border: 1px solid var(--gold); background: var(--gold); color: #242014; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .55; cursor: wait; }
 button.quiet, nav button { background: transparent; color: var(--text); border-color: var(--edge); }
-nav button { text-align: left; }
+nav button { text-align: left; min-width: 0; overflow-wrap: anywhere; }
 nav button[aria-current] { border-color: var(--gold); color: var(--gold); }
 button:hover:not(:disabled) { filter: brightness(1.14); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

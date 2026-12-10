@@ -109,6 +109,10 @@ try {
     });
     if (overflow) throw new Error(`The mobile ${view} layout overflows: ${JSON.stringify(overflow)}`);
   }
+  await page.setViewportSize({ width: 320, height: 844 });
+  const navOverflow = await page.getByRole("navigation", { name: "Workspace sections" })
+    .evaluate(node => node.scrollWidth > node.clientWidth);
+  if (navOverflow) throw new Error("The narrow workspace navigation overflows");
   await page.getByRole("button", { name: "Lock", exact: true }).click();
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {
