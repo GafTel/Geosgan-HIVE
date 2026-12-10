@@ -101,6 +101,29 @@ try {
   await memoryList.getByRole("button", { name: "Export", exact: true }).click();
   const exportedFile = await (await exported).path();
 
+  const sensitivePanel = page.locator("#sensitive-notes");
+  await sensitivePanel.locator("summary").click();
+  await page.getByLabel("Personal note", { exact: true }).fill("Private smoke note");
+  await page.getByLabel("I agree to store this note in local plaintext until expiry.").check();
+  await page.getByRole("button", { name: "Save sensitive note" }).click();
+  await page.getByRole("status").getByText(/Sensitive note saved/).waitFor();
+  const sensitiveResult = page.locator("#sensitive-note-result");
+  await sensitiveResult.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Show sensitive note" }).click();
+  await sensitiveResult.waitFor();
+  if (await sensitiveResult.textContent() !== "Private smoke note") {
+    throw new Error("The note was not shown on explicit request");
+  }
+  await page.getByRole("button", { name: "Hide note", exact: true }).click();
+  await sensitiveResult.waitFor({ state: "hidden" });
+  if (await sensitiveResult.textContent()) throw new Error("Hidden note content remained in DOM");
+  await page.getByRole("button", { name: "Show sensitive note" }).click();
+  await sensitiveResult.waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Forget note", exact: true }).click();
+  await page.getByRole("status").getByText("Sensitive note forgotten.").waitFor();
+  await sensitiveResult.waitFor({ state: "hidden" });
+
   if (process.env.HIVE_GUI_SCREENSHOT) {
     await page.screenshot({ path: process.env.HIVE_GUI_SCREENSHOT, fullPage: true });
   }

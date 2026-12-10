@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const ui = { token: "", generation: 0, view: "runs", run: null, timer: null,
-  conversation: null, pendingTurn: null, memorySearch: 0, cursor: 0, capabilities: null };
+  conversation: null, pendingTurn: null, memorySearch: 0, sensitiveNoteRequest: 0, shownSensitiveNote: null, sensitiveNoteTimer: null, cursor: 0, capabilities: null };
 const liveStates = new Set(["queued", "running"]);
 
 function announce(message = "") { byId("status").textContent = message; }
@@ -82,6 +82,7 @@ function lock() {
   ui.conversation = null;
   ui.pendingTurn = null;
   clearMemorySearch();
+  resetSensitiveNotes();
   ui.capabilities = null;
   for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
     "conversation-list", "conversation-history", "attachment-list", "memory-list", "approval-list", "agent-list"]) {
@@ -107,7 +108,10 @@ function lock() {
 }
 
 async function selectView(view) {
-  if (ui.view === "memories" && view !== "memories") clearMemorySearch();
+  if (ui.view === "memories" && view !== "memories") {
+    clearMemorySearch();
+    resetSensitiveNotes();
+  }
   ui.view = view;
   clearTimeout(ui.timer);
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -284,9 +288,29 @@ function clearMemorySearch() {
   byId("memory-search-results").hidden = true;
 }
 
+function hideSensitiveNote() {
+  ui.sensitiveNoteRequest += 1;
+  clearTimeout(ui.sensitiveNoteTimer);
+  ui.sensitiveNoteTimer = null;
+  ui.shownSensitiveNote = null;
+  byId("forget-sensitive-note").hidden = true;
+  const output = byId("sensitive-note-result");
+  output.replaceChildren();
+  output.hidden = true;
+}
+
+function resetSensitiveNotes() {
+  hideSensitiveNote();
+  byId("create-sensitive-note").reset();
+  byId("inspect-sensitive-note").reset();
+  byId("sensitive-notes").open = false;
+  byId("sensitive-notes").hidden = true;
+}
+
 async function refreshMemory() {
   clearMemorySearch();
   byId("import-memory").hidden = !ui.capabilities.operator;
+  byId("sensitive-notes").hidden = !ui.capabilities.sensitive_notes_enabled;
   const project = byId("memory-project").value;
   const memories = await request("/v1/memories" +
     (project ? `?project_id=${encodeURIComponent(project)}` : ""));
@@ -516,6 +540,54 @@ onForm("import-memory", async () => {
   if (ui.view === "memories") await refreshMemory();
   announce("Memory transfer accepted.");
 });
+onForm("create-sensitive-note", async () => {
+  const panel = byId("sensitive-notes");
+  if (!byId("sensitive-note-consent").checked) return;
+  hideSensitiveNote();
+  const record = await request("/v1/memories/sensitive", { method: "POST", data: {
+    content: byId("sensitive-note-content").value,
+    ttl_seconds: Number(byId("sensitive-note-ttl").value),
+    consent: "store-local-plaintext-until-expiry"
+  } });
+  byId("create-sensitive-note").reset();
+  if (ui.view === "memories" && panel.open) byId("sensitive-note-id").value = record.memory_id;
+  announce(`Sensitive note saved. Keep this ID for later access: ${record.memory_id}`);
+});
+onForm("inspect-sensitive-note", async () => {
+  hideSensitiveNote();
+  const attempt = ui.sensitiveNoteRequest;
+  const id = encodeURIComponent(byId("sensitive-note-id").value.trim());
+  const record = await request(`/v1/memories/sensitive/${id}`);
+  const panel = byId("sensitive-notes");
+  if (ui.view !== "memories" || !panel.open || attempt !== ui.sensitiveNoteRequest) return;
+  const remaining = Date.parse(record.expires_at) - Date.now();
+  if (!Number.isFinite(remaining) || remaining <= 0) throw new Error("This note has expired.");
+  ui.sensitiveNoteTimer = setTimeout(hideSensitiveNote, remaining);
+  const output = byId("sensitive-note-result");
+  output.textContent = record.content;
+  output.hidden = false;
+  ui.shownSensitiveNote = { id: record.memory_id, revision: record.revision };
+  byId("forget-sensitive-note").hidden = false;
+  output.focus();
+});
+byId("hide-sensitive-note").addEventListener("click", hideSensitiveNote);
+byId("sensitive-note-id").addEventListener("input", hideSensitiveNote);
+byId("sensitive-notes").addEventListener("toggle", () => {
+  if (!byId("sensitive-notes").open) {
+    hideSensitiveNote();
+    byId("create-sensitive-note").reset();
+    byId("inspect-sensitive-note").reset();
+  }
+});
+byId("forget-sensitive-note").addEventListener("click", event => work(event.currentTarget, async () => {
+  const note = ui.shownSensitiveNote;
+  if (!note || !window.confirm("Forget this sensitive note?")) return;
+  await request(`/v1/memories/${encodeURIComponent(note.id)}/transition`, {
+    method: "POST", data: { revision: note.revision, target: "forget" }
+  });
+  if (ui.shownSensitiveNote === note) hideSensitiveNote();
+  announce("Sensitive note forgotten.");
+}));
 byId("lock").addEventListener("click", lock);
 byId("more-history").addEventListener("click", () => work(null,
   () => loadHistory(ui.conversation, true)));

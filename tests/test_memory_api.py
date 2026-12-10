@@ -452,3 +452,38 @@ async def test_memory_transfer_api_preserves_operator_authority_and_retry(tmp_pa
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_sensitive_workspace_notes_are_explicit_and_owner_only(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={
+        "memory_enabled": True, "sensitive_notes_enabled": True,
+    })
+    path = "/v1/memories/sensitive"
+    try:
+        async with (
+            make_client(rt, token=CL_TOK) as owner,
+            make_client(rt, token=OP_TOK) as operator,
+        ):
+            assert (await owner.get("/v1/capabilities")).json()["sensitive_notes_enabled"]
+            payload = {"content": "Private synthetic appointment", "ttl_seconds": 3600}
+            assert (await owner.post(path, json=payload)).status_code == 422
+            payload["consent"] = "store-local-plaintext-until-expiry"
+            created = await owner.post(path, json=payload)
+            assert created.status_code == 201
+            note = created.json()
+            note_id = note["memory_id"]
+            assert (await operator.get(f"{path}/{note_id}")).status_code == 404
+            assert (await owner.get(f"/v1/memories/{note_id}")).status_code == 404
+            assert (await owner.get("/v1/memories")).json() == []
+            result = await owner.post("/v1/memories/search", json={"text": "appointment"})
+            assert result.json()["candidates"] == []
+            assert (await owner.get(f"{path}/{note_id}")).json()["content"] == payload["content"]
+            removed = await owner.post(f"/v1/memories/{note_id}/transition", json={
+                "revision": note["revision"], "target": "forget",
+            })
+            assert removed.status_code == 200
+            assert (await owner.get(f"{path}/{note_id}")).status_code == 404
+    finally:
+        rt.shutdown()
+        rt.store.close()

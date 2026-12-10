@@ -28,6 +28,7 @@ def main() -> None:
         origin = f"http://127.0.0.1:{port}"
         rt = make_runtime(Path(tmp), patch, with_llm=True, server_over={
             "port": port, "gui_enabled": True, "memory_enabled": True,
+            "sensitive_notes_enabled": True,
             "allowed_origins": (origin,), "resource_profile": "lightweight",
         })
         server = uvicorn.Server(uvicorn.Config(
