@@ -16,6 +16,8 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -27,7 +29,7 @@ jobs:
         with:
           version: "0.13.9"
       - name: Install locked dependencies
-        run: uv sync --locked --no-editable --no-python-downloads --all-extras --python "${{ matrix.python-version }}"
+        run: uv sync --locked --no-editable --reinstall-package geosgan-hive --no-python-downloads --all-extras --python "${{ matrix.python-version }}"
       - name: Lint
         run: uv run --locked --no-sync ruff check .
       - name: Tests
@@ -43,6 +45,8 @@ jobs:
         python-version: ["3.12"]
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -52,7 +56,7 @@ jobs:
         with:
           version: "0.13.9"
       - name: Install locked dependencies
-        run: uv sync --locked --no-editable --no-python-downloads --all-extras --python "${{ matrix.python-version }}"
+        run: uv sync --locked --no-editable --reinstall-package geosgan-hive --no-python-downloads --all-extras --python "${{ matrix.python-version }}"
       - name: Lint
         run: uv run --locked --no-sync ruff check .
       - name: Tests
@@ -67,6 +71,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -87,6 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -94,7 +102,10 @@ jobs:
         with:
           version: "0.13.9"
       - name: Install locked Python environment
-        run: uv sync --locked --no-editable --all-extras --python 3.12
+        run: uv sync --locked --no-editable --reinstall-package geosgan-hive --all-extras --python 3.12
+      - name: Verify installed workspace assets
+        run: |
+          uv run --locked --no-sync python -c "from importlib.resources import files; from pathlib import Path; root = Path('src/geosgan_hive/app/web'); installed = files('geosgan_hive.app').joinpath('web'); assert all(p.read_bytes() == installed.joinpath(p.name).read_bytes() for p in root.iterdir() if p.is_file())"
       - name: Install browser test runner
         run: |
           npm install --prefix "$RUNNER_TEMP/hive-browser" --no-audit playwright@1.62.1

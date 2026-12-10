@@ -81,9 +81,16 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const view of ["Memory", "Conversations", "Runs"]) {
     await page.getByRole("button", { name: view, exact: true }).click();
-    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
-      throw new Error(`The mobile ${view} layout overflows horizontally`);
-    }
+    const overflow = await page.evaluate(() => {
+      const viewport = document.documentElement.clientWidth;
+      const width = document.documentElement.scrollWidth;
+      if (width <= viewport) return null;
+      const elements = [...document.querySelectorAll("body *")]
+        .filter(node => node.getClientRects().length && node.getBoundingClientRect().right > viewport)
+        .slice(0, 12).map(node => node.id || node.tagName);
+      return { viewport, width, elements };
+    });
+    if (overflow) throw new Error(`The mobile ${view} layout overflows: ${JSON.stringify(overflow)}`);
   }
   await page.getByRole("button", { name: "Lock", exact: true }).click();
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();
