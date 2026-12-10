@@ -94,6 +94,7 @@ function lock() {
   }
   byId("append-message").hidden = true;
   byId("attachments").hidden = true;
+  byId("import-memory").hidden = true;
   byId("more-history").hidden = true;
   document.querySelectorAll("form").forEach((form) => form.reset());
   byId("workspace").hidden = true;
@@ -275,6 +276,7 @@ async function refreshAttachments(conversationId) {
 }
 
 async function refreshMemory() {
+  byId("import-memory").hidden = !ui.capabilities.operator;
   const project = byId("memory-project").value;
   const memories = await request("/v1/memories" +
     (project ? `?project_id=${encodeURIComponent(project)}` : ""));
@@ -472,6 +474,19 @@ onForm("create-memory", async () => {
   } });
   byId("memory-content").value = "";
   await refreshMemory();
+});
+onForm("import-memory", async () => {
+  const file = byId("memory-transfer").files[0];
+  const limit = ui.capabilities.memory_import_max_bytes;
+  if (!file || file.size < 1 || file.size > limit) {
+    throw new Error(`Choose a nonempty memory transfer file up to ${limit} bytes.`);
+  }
+  const project = byId("memory-project").value;
+  const suffix = project ? `?project_id=${encodeURIComponent(project)}` : "";
+  await request(`/v1/memories/import${suffix}`, { method: "POST", file });
+  byId("import-memory").reset();
+  if (ui.view === "memories") await refreshMemory();
+  announce("Memory transfer accepted.");
 });
 byId("lock").addEventListener("click", lock);
 byId("more-history").addEventListener("click", () => work(null,

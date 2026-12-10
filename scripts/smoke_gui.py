@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> None:
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_app_api import CL_TOK, make_runtime
+    from test_app_api import CL_TOK, OP_TOK, make_runtime
 
     with (tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch,
           socket.socket() as sock):
@@ -52,7 +52,8 @@ def main() -> None:
                   f"{idle_end['storage_bytes']} database and sidecar bytes.", flush=True)
             subprocess.run(
                 ["node", str(ROOT / "scripts" / "smoke_gui.mjs")], cwd=ROOT, timeout=40,
-                env={**os.environ, "HIVE_GUI_URL": origin, "HIVE_GUI_CLIENT_TOKEN": CL_TOK},
+                env={**os.environ, "HIVE_GUI_URL": origin, "HIVE_GUI_CLIENT_TOKEN": CL_TOK,
+                     "HIVE_GUI_OPERATOR_TOKEN": OP_TOK},
                 check=True,
             )
         finally:

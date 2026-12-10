@@ -92,3 +92,12 @@ Open **Edit memory** on an active internal text record to revise its content.
 The editor checks the revision shown when you opened it. If another client
 saved a change first, reload the memory before trying again. Editing text
 preserves the record's owner, project, type, provenance and expiry.
+
+## Importing a memory transfer
+
+An operator can select a memory scope, choose an exported JSON transfer
+file, and select **Import into selected scope**. The server validates
+the whole transfer before committing any records. It applies the configured
+request limit, destination checks, expiration rules and quota. Imported
+records are unverified and owned by the operator. Repeating the same
+transfer to the same destination returns the original record IDs.

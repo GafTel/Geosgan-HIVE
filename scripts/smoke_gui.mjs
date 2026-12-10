@@ -81,6 +81,13 @@ try {
   await memoryList.getByRole("button", { name: "Save changes" }).click();
   await memoryList.getByText("Revised offline memory.", { exact: true }).waitFor();
 
+  if (await page.getByLabel("Memory transfer file").isVisible()) {
+    throw new Error("A regular client can see the operator import form");
+  }
+  const exported = page.waitForEvent("download");
+  await memoryList.getByRole("button", { name: "Export", exact: true }).click();
+  const exportedFile = await (await exported).path();
+
   if (process.env.HIVE_GUI_SCREENSHOT) {
     await page.screenshot({ path: process.env.HIVE_GUI_SCREENSHOT, fullPage: true });
   }
@@ -117,6 +124,18 @@ try {
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {
     throw new Error("The workspace should keep credentials out of browser storage");
+  }
+  await page.getByLabel("Local API token").fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await page.getByRole("button", { name: "Memory", exact: true }).click();
+  await memoryList.locator("li").first().waitFor();
+  const importedText = memoryList.getByText("Revised offline memory.", { exact: true });
+  const existing = await importedText.count();
+  await page.getByLabel("Memory transfer file").setInputFiles(exportedFile);
+  await page.getByRole("button", { name: "Import into selected scope" }).click();
+  await page.getByRole("status").getByText("Memory transfer accepted.").waitFor();
+  if (await importedText.count() !== existing + 1) {
+    throw new Error("The new operator-owned memory does not match the exported text");
   }
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Chromium GUI smoke passed at desktop and mobile viewport widths.");
