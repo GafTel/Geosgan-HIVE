@@ -116,6 +116,7 @@ When the server is started with both `--enable-memory` and
 note. Choose a retention period and explicitly consent to local plaintext
 storage. Keep the note ID to open it again. The owner can show, hide or
 forget an active note. The workspace clears displayed content when closing
-the panel, leaving Memory or locking the workspace. Sensitive notes are
-excluded from search, ordinary listing and export. SQLite backups can still
-contain older copies.
+the panel, leaving Memory, locking the workspace or reaching the displayed
+expiration. Sensitive notes are excluded from search, ordinary listing and
+export. The server purges expired content when it encounters the note or
+runs an expiry sweep. SQLite backups can still contain older copies.

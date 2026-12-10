@@ -101,6 +101,7 @@ try {
   await memoryList.getByRole("button", { name: "Export", exact: true }).click();
   const exportedFile = await (await exported).path();
 
+  await page.clock.install({ time: new Date() });
   const sensitivePanel = page.locator("#sensitive-notes");
   await sensitivePanel.locator("summary").click();
   await page.getByLabel("Personal note", { exact: true }).fill("Private smoke note");
@@ -117,6 +118,12 @@ try {
   await page.getByRole("button", { name: "Hide note", exact: true }).click();
   await sensitiveResult.waitFor({ state: "hidden" });
   if (await sensitiveResult.textContent()) throw new Error("Hidden note content remained in DOM");
+  await page.getByRole("button", { name: "Show sensitive note" }).click();
+  await sensitiveResult.waitFor();
+  await page.clock.fastForward(3605_000);
+  await sensitiveResult.waitFor({ state: "hidden" });
+  if (await sensitiveResult.textContent()) throw new Error("Expired note content remained in DOM");
+  await page.clock.setSystemTime(new Date());
   await page.getByRole("button", { name: "Show sensitive note" }).click();
   await sensitiveResult.waitFor();
   page.once("dialog", dialog => dialog.accept());
