@@ -57,6 +57,7 @@ pre { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 47rem) {
   .workspace, .columns { grid-template-columns: minmax(0, 1fr); }
   .topbar, .session { flex-wrap: wrap; }
+  .panel { overflow-x: clip; overflow-wrap: anywhere; }
   #login .actions { flex-wrap: wrap; }
   .sidebar { border-inline-end: 0; border-bottom: 1px solid var(--edge); padding-bottom: .75rem; }
   nav { grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); }

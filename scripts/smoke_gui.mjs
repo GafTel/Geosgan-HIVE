@@ -84,11 +84,10 @@ try {
     const overflow = await page.evaluate(() => {
       const viewport = document.documentElement.clientWidth;
       const width = document.documentElement.scrollWidth;
-      if (width <= viewport) return null;
       const elements = [...document.querySelectorAll("body *")]
         .filter(node => node.getClientRects().length && node.getBoundingClientRect().right > viewport)
         .slice(0, 12).map(node => node.id || node.tagName);
-      return { viewport, width, elements };
+      return width > viewport || elements.length ? { viewport, width, elements } : null;
     });
     if (overflow) throw new Error(`The mobile ${view} layout overflows: ${JSON.stringify(overflow)}`);
   }
