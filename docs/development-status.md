@@ -434,3 +434,12 @@ This was a network-disabled container test. Chromium Headless Shell
 151.0.7922.34 passed the same local smoke as system Chromium. GitHub
 still reported the 400-pixel root scroll width on its 390-pixel viewport;
 a16073f adds diagnostics for the remotely reproducible discrepancy.
+
+Draft PR #12 tracks the memory editor. Browser CI passed on attachment
+commit de34eca in workflow 48515476584 after the diagnostic identified
+the sidebar as the overflowing element. The navigation labels now wrap
+and the smoke checks the narrower 320-pixel layout. The editor branch
+included the same change in ba868b6 and passed its installed Headless
+Shell smoke. All 17 offline examples passed on e4157e9. The next action
+is to collect both full remote matrices and continue the remaining
+workspace controls against the verified browser baseline.
