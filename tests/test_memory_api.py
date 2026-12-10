@@ -376,3 +376,41 @@ async def test_private_attachment_lifecycle_and_boundaries(tmp_path, monkeypatch
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+@pytest.mark.anyio
+async def test_edit_memory_text_preserves_metadata_and_fences_revision(tmp_path, monkeypatch):
+    rt = make_runtime(tmp_path, monkeypatch, server_over={"memory_enabled": True})
+    try:
+        async with (
+            make_client(rt, token=CL_TOK) as owner,
+            make_client(rt, token=CL2_TOK) as other,
+        ):
+            created = await owner.post("/v1/memories", json={
+                "memory_type": "semantic",
+                "content": "Original text",
+                "retention": "expiring",
+                "expires_in_seconds": 3600,
+                "provenance": {"note": "User record"},
+            })
+            assert created.status_code == 201
+            original = created.json()
+            url = f"/v1/memories/{original['memory_id']}"
+            edit = {"revision": original["revision"], "content": "Edited text"}
+            assert (await other.patch(url, json=edit)).status_code == 404
+            mutation = await owner.patch(url, json={**edit, "retention": "permanent"})
+            assert mutation.status_code == 422
+            oversized = await owner.patch(url, json={**edit, "content": "ñ" * 2500})
+            assert oversized.status_code == 422
+            result = await owner.patch(url, json=edit)
+            assert result.status_code == 200
+            changed = result.json()
+            assert changed["content"] == edit["content"]
+            assert changed["revision"] == original["revision"] + 1
+            for key in ("owner", "project_id", "trust", "origin", "retention", "expires_at",
+                        "provenance_json"):
+                assert changed[key] == original[key]
+            assert (await owner.patch(url, json=edit)).status_code == 409
+    finally:
+        rt.shutdown()
+        rt.store.close()

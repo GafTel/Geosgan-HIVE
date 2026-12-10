@@ -63,6 +63,7 @@ from .contracts import (
     Sensitivity,
     Trust,
     TrustedMemoryRecord,
+    _check_text,
     mint_trusted_record,
     trusted_record_from_fields,
 )
@@ -882,6 +883,25 @@ class MemoryStore:
                 inp = MemoryRecordInput(**inp)
             except ValidationError as e:
                 raise MemoryValidationError("invalid memory input") from e
+        if not isinstance(inp, MemoryRecordInput):
+            raise MemoryValidationError("invalid memory input")
+        return self._update_record(ctx, memory_id, inp, expected_revision=expected_revision)
+
+    def update_text(
+        self, ctx: MemoryActorContext, memory_id: str, content: str, *, expected_revision: int,
+    ) -> TrustedMemoryRecord:
+        """Edit an active internal text record while preserving its metadata."""
+        self._check_enabled()
+        try:
+            content = _check_text(content, max_bytes=MAX_CONTENT_BYTES, what="content")
+        except ValueError as exc:
+            raise MemoryValidationError("invalid memory text") from exc
+        return self._update_record(ctx, memory_id, content, expected_revision=expected_revision)
+
+    def _update_record(
+        self, ctx: MemoryActorContext, memory_id: str, edit: MemoryRecordInput | str,
+        *, expected_revision: int,
+    ) -> TrustedMemoryRecord:
         with self._txn() as conn:
             rec = self._load_record(conn, memory_id)  # raises NotFound/Corruption
             if rec.state in (LifecycleState.ACTIVE, LifecycleState.ARCHIVED) \
@@ -892,13 +912,19 @@ class MemoryStore:
                 self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
                             "not_active", memory_id=memory_id)
                 raise MemoryDeniedError("not_active", "only active memories can be updated")
-            if inp.memory_type is not rec.memory_type:
-                raise MemoryValidationError("memory_type is immutable")
-            if inp.sensitivity is not rec.sensitivity:
-                raise MemoryValidationError("sensitivity cannot change via update")
-            if inp.project_id != rec.project_id:
-                raise MemoryValidationError("project scope is immutable")
-            if inp.content and _contains_secret(inp.content):
+            if isinstance(edit, str):
+                if rec.sensitivity is not Sensitivity.INTERNAL or rec.content is None:
+                    raise MemoryDeniedError("policy_denied", "record is not editable internal text")
+                content = edit
+            else:
+                if edit.memory_type is not rec.memory_type:
+                    raise MemoryValidationError("memory_type is immutable")
+                if edit.sensitivity is not rec.sensitivity:
+                    raise MemoryValidationError("sensitivity cannot change via update")
+                if edit.project_id != rec.project_id:
+                    raise MemoryValidationError("project scope is immutable")
+                content = edit.content
+            if content and _contains_secret(content):
                 self._audit(conn, ctx, MemoryPermission.UPDATE,
                             MemoryAuditOutcome.VALIDATION_FAILED, "credential_refused",
                             memory_id=memory_id,
@@ -910,30 +936,31 @@ class MemoryStore:
                 self._audit(conn, ctx, MemoryPermission.UPDATE, MemoryAuditOutcome.DENIED,
                             "revision_conflict", memory_id=memory_id)
                 raise MemoryConflictError(str(e)) from e
-            if inp.source_ref and not source_accessible(
-                conn, inp.source_ref, rec.owner, self._now()
-            ):
-                raise MemoryValidationError("source_ref not accessible to the record owner")
             fields = rec.model_dump(mode="json")
-            fields["content"] = inp.content
-            fields["source_ref"] = inp.source_ref
-            fields["provenance_json"] = _canonical(inp.provenance)
-            fields["retention"] = inp.retention.value
-            fields["expires_at"] = (
-                (self._now() + _delta(inp.expires_in_seconds)).isoformat()
-                if inp.retention.value == "expiring" else None
-            )
-            if (rec.origin is MemoryOrigin.AGENT_SUMMARY and rec.trust is Trust.UNVERIFIED
-                    and "consolidation" in json.loads(rec.provenance_json)):
-                # An ordinary edit cannot replace the reviewed lineage or
-                # extend the retention inherited from consolidation sources.
-                fields["provenance_json"] = rec.provenance_json
-                fields["expires_at"] = min(
-                    (value for value in (rec.expires_at, fields["expires_at"]) if value),
-                    default=None, key=datetime.fromisoformat,
+            fields["content"] = content
+            if isinstance(edit, MemoryRecordInput):
+                if edit.source_ref and not source_accessible(
+                    conn, edit.source_ref, rec.owner, self._now()
+                ):
+                    raise MemoryValidationError("source_ref not accessible to the record owner")
+                fields["source_ref"] = edit.source_ref
+                fields["provenance_json"] = _canonical(edit.provenance)
+                fields["retention"] = edit.retention.value
+                fields["expires_at"] = (
+                    (self._now() + _delta(edit.expires_in_seconds)).isoformat()
+                    if edit.retention.value == "expiring" else None
                 )
-                if fields["expires_at"] is not None:
-                    fields["retention"] = RetentionPolicy.EXPIRING.value
+                if (rec.origin is MemoryOrigin.AGENT_SUMMARY and rec.trust is Trust.UNVERIFIED
+                        and "consolidation" in json.loads(rec.provenance_json)):
+                    # An ordinary edit cannot replace the reviewed lineage or
+                    # extend the retention inherited from consolidation sources.
+                    fields["provenance_json"] = rec.provenance_json
+                    fields["expires_at"] = min(
+                        (value for value in (rec.expires_at, fields["expires_at"]) if value),
+                        default=None, key=datetime.fromisoformat,
+                    )
+                    if fields["expires_at"] is not None:
+                        fields["retention"] = RetentionPolicy.EXPIRING.value
             new = prepare_update(fields, expected_revision=expected_revision,
                                  updated_at=self._now_iso())
             return self._persist_edit(conn, ctx, rec, new,

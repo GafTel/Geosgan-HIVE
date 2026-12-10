@@ -75,6 +75,12 @@ try {
   await page.getByRole("button", { name: "Save memory" }).click();
   await page.locator("#memory-list").getByText("An offline workspace memory.").waitFor();
 
+  const memoryList = page.locator("#memory-list");
+  await memoryList.getByText("Edit memory", { exact: true }).click();
+  await memoryList.getByLabel("Edit memory text").fill("Revised offline memory.");
+  await memoryList.getByRole("button", { name: "Save changes" }).click();
+  await memoryList.getByText("Revised offline memory.", { exact: true }).waitFor();
+
   if (process.env.HIVE_GUI_SCREENSHOT) {
     await page.screenshot({ path: process.env.HIVE_GUI_SCREENSHOT, fullPage: true });
   }

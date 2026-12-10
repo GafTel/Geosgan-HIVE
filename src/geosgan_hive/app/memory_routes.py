@@ -24,7 +24,12 @@ from ..memory import (
 )
 from ..memory.consent import SensitiveNoteRequest
 from ..memory.consolidation import ConsolidationRequest
-from ..memory.contracts import MEMORY_ID_PATTERN, PROJECT_ID_PATTERN, canonical_json
+from ..memory.contracts import (
+    MAX_CONTENT_BYTES,
+    MEMORY_ID_PATTERN,
+    PROJECT_ID_PATTERN,
+    canonical_json,
+)
 from ..memory.conversation_store import MAX_ATTACHMENT_BYTES
 from ..memory.integration import ConversationRunner, resolve_binding
 from ..memory.retrieval import MemoryQuery, RetrievalLimits, search
@@ -58,6 +63,11 @@ class DisposeResource(StrictModel):
 class EditMemory(StrictModel):
     revision: int = Field(strict=True, ge=1)
     record: MemoryRecordInput
+
+
+class EditMemoryText(StrictModel):
+    revision: int = Field(strict=True, ge=1)
+    content: str = Field(max_length=MAX_CONTENT_BYTES)
 
 
 class TransitionMemory(StrictModel):
@@ -337,6 +347,12 @@ def register_memory_routes(
     def edit_memory(memory_id: str, body: EditMemory, ctx=memory_actor):
         with _errors():
             return memories.update(ctx, memory_id, body.record, expected_revision=body.revision)
+
+    @app.patch("/v1/memories/{memory_id}")
+    def edit_memory_text(memory_id: str, body: EditMemoryText, ctx=memory_actor):
+        with _errors():
+            return memories.update_text(ctx, memory_id, body.content,
+                                        expected_revision=body.revision)
 
     @app.post("/v1/memories/{memory_id}/transition")
     def transition_memory(memory_id: str, body: TransitionMemory, ctx=memory_actor):

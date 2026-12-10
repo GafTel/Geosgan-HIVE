@@ -395,3 +395,51 @@ two-file API/store patch is preserved as `memory-edit-wip.patch`
 in the attachments evidence directory. Integrate the verified CI fixes
 before finishing UI and tests. If the scheduled run cannot verify quota
 recovery, resume this Goal manually after the usage display shows access.
+
+## Checkpoint 15 — workspace memory editing and exact browser assets
+
+The owner manually resumed the Goal from 08e7f44. Remote CI for the
+attachment draft passed seven of eight jobs, including Python 3.11 after
+the worker bytecode change. Chromium on the runner still reported
+mobile page overflow. Attachment commit d8bc6e6 makes CI reinstall the
+project and compare the served workspace assets with the checkout.
+Its log narrowed the overflow to 10 pixels beyond the mobile viewport,
+with all visible element boxes fitting. Commit 7b69f32 constrains panel
+overflow, checks visible bounds in the smoke and was pushed to draft
+PR #11. Its workflow is 48514246569.
+
+On `feat/workspace-memory-edit`, e4157e9 adds revision-bound text edits
+for active internal memories. The API preserves ownership, project,
+provenance and expiry. It rejects foreign access, stale revisions,
+unknown fields and oversized UTF-8 payloads. Sixty-eight targeted tests
+passed. The installed e4157e9 package matched all 86 runtime source
+and asset files. Chromium verified saving the new text and the
+desktop/mobile layout. The wheel and normalized sdist checksums and
+clean offline installation succeeded. Evidence is under
+`/workspace/hive-mission-evidence/memory-edit/`.
+
+Next collect the exact e4157e9 full local result from `pytest.log`,
+then synchronize this branch and open a stacked draft after it passes.
+Verify remote CI for both drafts. Continue with the remaining workspace
+controls and release qualification. No official quota balance or reset
+time is exposed. The existing one-time check remains subject to official
+quota and matching-workspace verification. Manual continuation did not
+establish automatic quota recovery.
+
+The complete installed e4157e9 regression passed 1,442 tests with 16
+warnings. The wheel and normalized sdist rebuilt byte for byte.
+Fedora 44 x86-64 with Python 3.12.16 passed the offline user-level wheel
+install, API dependency check and CLI smoke from an empty directory.
+This was a network-disabled container test. Chromium Headless Shell
+151.0.7922.34 passed the same local smoke as system Chromium. GitHub
+still reported the 400-pixel root scroll width on its 390-pixel viewport;
+a16073f adds diagnostics for the remotely reproducible discrepancy.
+
+Draft PR #12 tracks the memory editor. Browser CI passed on attachment
+commit de34eca in workflow 48515476584 after the diagnostic identified
+the sidebar as the overflowing element. The navigation labels now wrap
+and the smoke checks the narrower 320-pixel layout. The editor branch
+included the same change in ba868b6 and passed its installed Headless
+Shell smoke. All 17 offline examples passed on e4157e9. The next action
+is to collect both full remote matrices and continue the remaining
+workspace controls against the verified browser baseline.

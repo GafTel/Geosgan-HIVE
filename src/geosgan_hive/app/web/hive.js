@@ -297,6 +297,33 @@ async function refreshMemory() {
         await refreshMemory();
       })
     );
+    if (memory.state === "active" && memory.sensitivity === "internal"
+        && typeof memory.content === "string") {
+      const editor = element("details");
+      const form = element("form");
+      const label = element("label", "Edit memory text");
+      const input = element("textarea");
+      input.id = `edit-${memory.memory_id}`;
+      input.rows = 3;
+      input.maxLength = 4000;
+      input.required = true;
+      input.value = memory.content;
+      label.htmlFor = input.id;
+      const save = element("button", "Save changes");
+      save.type = "submit";
+      form.append(label, input, save);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        work(save, async () => {
+          await request(`/v1/memories/${id}`, { method: "PATCH", data: {
+            revision: memory.revision, content: input.value
+          } });
+          await refreshMemory();
+        });
+      });
+      editor.append(element("summary", "Edit memory"), form);
+      item.append(editor);
+    }
     item.append(controls);
     return item;
   }), "No memories in this scope.");
