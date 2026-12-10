@@ -134,6 +134,35 @@
           <button type="submit">Search</button>
         </form>
         <ul id="memory-search-results" class="records" aria-label="Search results" hidden></ul>
+        <details id="sensitive-notes" class="surface" hidden>
+          <summary>Sensitive notes</summary>
+          <form id="create-sensitive-note">
+            <label for="sensitive-note-content">Personal note</label>
+            <textarea id="sensitive-note-content" rows="3" maxlength="4000" required
+                      autocomplete="off" spellcheck="false"></textarea>
+            <label for="sensitive-note-ttl">Keep for</label>
+            <select id="sensitive-note-ttl">
+              <option value="3600">1 hour</option>
+              <option value="86400">1 day</option>
+              <option value="604800">7 days</option>
+            </select>
+            <label class="checkbox"><input id="sensitive-note-consent" type="checkbox" required>
+              I agree to store this note in local plaintext until expiry.</label>
+            <button type="submit">Save sensitive note</button>
+          </form>
+          <form id="inspect-sensitive-note">
+            <label for="sensitive-note-id">Sensitive note ID</label>
+            <input id="sensitive-note-id" required autocomplete="off" spellcheck="false"
+                   pattern="mem_[0-9a-f]{16,64}">
+            <div class="actions">
+              <button type="submit">Show sensitive note</button>
+              <button id="hide-sensitive-note" type="button" class="quiet">Hide note</button>
+            </div>
+          </form>
+          <button id="forget-sensitive-note" type="button" class="quiet" hidden>Forget note</button>
+          <pre id="sensitive-note-result" hidden tabindex="0"
+               aria-label="Sensitive note contents"></pre>
+        </details>
         <ul id="memory-list" class="records"></ul>
       </section>
 

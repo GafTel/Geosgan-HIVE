@@ -160,6 +160,7 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             "apis_enabled": list(hc.apis.enabled) if hc.apis else [],
             "documents_enabled": bool(hc.documents and hc.documents.enabled),
             "memory_enabled": cfg.memory_enabled,
+            "sensitive_notes_enabled": cfg.memory_enabled and cfg.sensitive_notes_enabled,
             "memory_import_max_bytes": min(cfg.max_body_bytes, MAX_TRANSFER_BYTES),
             "mcp": {"configured": bool(hc.mcp and hc.mcp.enabled),
                     "production_dispatch": False,  # blocked in this release

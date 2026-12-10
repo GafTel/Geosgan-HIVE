@@ -495,3 +495,25 @@ reserve remains a planning target. This manually resumed batch does not
 verify automatic quota recovery.
 
 The full installed offline regression finished with 1443 passed, 15 warnings in 299.11s (0:04:59)
+
+## Checkpoint 18 — opt-in sensitive notes
+
+The workspace exposes personal time-limited notes when both memory and
+sensitive notes are explicitly enabled. The existing API validates
+plaintext consent, ownership, retention and deletion. Displayed content
+is cleared on hide, panel close, leaving Memory, lock and expiry.
+Sensitive note contents stay out of ordinary listing and search.
+
+Runtime 1c6ee41 passed 1,444 offline tests with 15 dependency warnings
+on the exact installed Linux package. All 17 scripted examples,
+Chromium desktop/mobile smoke, clean offline installs, and independent
+byte-identical wheel and normalized sdist rebuilds passed. Commit
+85450a8 adds a browser-clock expiry assertion that passed on the same
+installed runtime. See `/workspace/hive-mission-evidence/sensitive-notes/`.
+
+PR #14 passed its browser and seven of eight remote jobs at this
+checkpoint. Its Windows test was still running. Continue the stacked
+sensitive-notes CI, then scope the remaining workspace run controls
+without widening provider authorization. The Goal is active. The
+quota reserve is still a planning target because official usage is
+unavailable.

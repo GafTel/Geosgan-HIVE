@@ -108,3 +108,15 @@ Select **Personal** or a project in the Memory panel and submit a search term.
 Results use the server's scoped retrieval rules and show up to ten matching
 excerpts. Changing scope or refreshing the memory list clears the previous
 results. A response from a superseded search cannot repopulate the list.
+
+## Sensitive notes
+
+When the server is started with both `--enable-memory` and
+`--enable-sensitive-notes`, open **Sensitive notes** to create a personal
+note. Choose a retention period and explicitly consent to local plaintext
+storage. Keep the note ID to open it again. The owner can show, hide or
+forget an active note. The workspace clears displayed content when closing
+the panel, leaving Memory, locking the workspace or reaching the displayed
+expiration. Sensitive notes are excluded from search, ordinary listing and
+export. The server purges expired content when it encounters the note or
+runs an expiry sweep. SQLite backups can still contain older copies.
