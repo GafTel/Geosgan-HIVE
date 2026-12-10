@@ -517,3 +517,33 @@ sensitive-notes CI, then scope the remaining workspace run controls
 without widening provider authorization. The Goal is active. The
 quota reserve is still a planning target because official usage is
 unavailable.
+
+## Checkpoint 19 — sensitive memory protection audit
+
+The audit at 70e22fb covers plaintext SQLite and WAL, key custody,
+encrypted backups, retention, recovery after expiry, agent boundaries,
+logs and model context, and explicit consent. It compares LUKS2,
+age/restic, SQLCipher Community Edition and library-backed authenticated
+encryption with platform vaults. No runtime encryption dependency was
+introduced. Prioritize a verified optional backup workflow and retain
+transparent plaintext disclosures for v1 qualification.
+
+A synthetic probe confirmed that an owner-bound agent could neither
+inspect nor retrieve the note for context. The live value and revisions
+were removed on expiry. An older plaintext backup still contained the
+value, and its restored copy was rejected by the current-clock owner API.
+The audit detail column did not contain the synthetic marker. The probe,
+output and 60 passing focused tests are under
+`/workspace/hive-mission-evidence/sensitive-memory-audit/`.
+
+PR #15 passed all eight remote jobs. PR #14 passed seven. Its Windows
+failure occurred in the positive SSE phase, which reused a two-second
+malformed-response deadline. The audit branch gives the positive phase
+a separate fixture with the normal deadline. The malformed and overflow
+assertions and all production deadlines are preserved. The focused
+Linux run passed. The earlier failed PR was not rerun.
+
+Next verify the audit draft's Windows and browser jobs, then continue
+the remaining workspace controls and release qualification. The Goal
+remains active. Official quota balance and reset timestamps remain
+unavailable and the 90/10 reserve remains a planning target.
