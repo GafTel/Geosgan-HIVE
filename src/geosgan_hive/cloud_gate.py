@@ -44,6 +44,7 @@ from uuid import uuid4
 
 from .checkpoints import CheckpointStore, _add_months, quota_window_for
 from .cloud_profiles import (
+    ZERO_COST_RELEASE_LOCAL_PROVIDERS,
     BillingModel,
     CloudProfileRegistry,
     TokenEstimate,
@@ -158,7 +159,9 @@ class ZeroCostGate:
             raise CloudConfigError(f"zero-cost gate blocked dispatch of {model!r}: {reason}")
         p = self._registry.profile_for(model)
         ev = p.verification_evidence if p is not None else None
-        local = ev is not None and ev.billing_enforcement.value == "local_inference"
+        # Loopback is a release restriction on the provider, independent of
+        # the attested billing category of an individual profile.
+        local = p is not None and p.provider in ZERO_COST_RELEASE_LOCAL_PROVIDERS
         if ev is not None and ev.endpoint is not None:
             # verify the EFFECTIVE endpoint (explicit api_base or provider default)
             eff = effective_endpoint(model, kwargs)
@@ -182,8 +185,8 @@ class ZeroCostGate:
             host = urlsplit(str(eff)).hostname if eff else None
             if host is None or host.lower() not in ("localhost", "127.0.0.1", "::1"):
                 raise CloudConfigError(
-                    f"zero-cost gate blocked dispatch of {model!r}: local_inference "
-                    f"billing enforcement requires a loopback endpoint, but the "
+                    f"zero-cost gate blocked dispatch of {model!r}: "
+                    f"local inference requires a loopback endpoint, but the "
                     f"effective endpoint is {eff!r} (host {host!r}) \u2014 fail closed"
                 )
             # DNS resolution must also stay loopback: if the host name resolves to

@@ -633,3 +633,46 @@ The Goal remains active. Official remaining OpenAI quota and reset time
 are unavailable. The 90/10 reserve remains a planning target. No automatic
 quota recovery has been verified; resume from this branch in the
 originating Goal when execution is available.
+
+## Checkpoint 23 — provider visibility and release-gate hardening
+
+Branch `feat/workspace-provider-status` is stacked on PR #19. At
+`f298cce`, Settings gives authenticated operators a read-only provider
+view and current SQLite reservation windows. The API separates profile
+eligibility from actual dispatch authorization and excludes account
+identifiers, evidence details and endpoints. Quota totals retain full
+integer precision. No provider connection is made by this endpoint.
+
+At `92ee469`, a loopback requirement applies to every release-eligible
+Ollama transport, independent of billing category, and recognized cloud
+model tags are blocked. The offline regressions failed on the previous
+package and passed with the correction. HTTPS literal loopback now pins
+LiteLLM's Ollama model-info path too. The trust boundary remains an
+operator-controlled, offline daemon with its cloud features disabled.
+
+A controlled Chromium test paused an old project response after receiving
+its headers. On the prior package, finishing it after lock repopulated
+the locked form. The correction fences parsed responses by session
+generation. Three installed Chromium passes checked the race, unlock,
+memory import and provider status. The original CI failure exposed an
+intermittent unlock failure. The delayed-response test independently
+reproduces a session defect consistent with the symptom.
+
+The installed Python runtime suite passed 1,451 tests with 15 upstream
+Pydantic warnings. Six final focused checks, including the two HTTPS
+pinning cases added after the full run started, passed. All 17 offline
+examples, lint and compilation passed. Wheel and normalized sdist from
+`f298cce` rebuilt byte for byte and installed from empty directories.
+Evidence, including prior-package failures, is under
+`/workspace/hive-mission-evidence/provider-status/`.
+
+CI for PR #19 verified the Node.js 24 pins and passed the browser job.
+Continue collecting its matrix and the PR #18 and provider-status
+matrices before release qualification. Then prioritize the asynchronous
+Ollama pinning lock: a bounded offline probe stalled when a second task
+tried to take the process-wide threading lock on the same event loop.
+The exact reproduction is `async-pin-probe.py` in the evidence directory.
+Add a concurrent asynchronous regression and retain shared sync/async
+endpoint isolation and cancellation safety. The Goal is still active.
+The remaining quota and reset time are unobservable. The 90/10 reserve
+remains a planning target and no automatic quota recovery is verified.

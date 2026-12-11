@@ -180,13 +180,36 @@ try {
   const navOverflow = await page.getByRole("navigation", { name: "Workspace sections" })
     .evaluate(node => node.scrollWidth > node.clientWidth);
   if (navOverflow) throw new Error("The narrow workspace navigation overflows");
+  // Hold a response after headers to cover a lock during asynchronous body decoding.
+  await page.evaluate(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = function (...args) {
+      const result = json.apply(this, args);
+      if (new URL(this.url).pathname !== "/v1/projects") return result;
+      Response.prototype.json = json;
+      return result.then(data => new Promise(resolve => {
+        window.releaseProjectBody = () => resolve(data);
+      }));
+    };
+  });
+  await page.getByRole("button", { name: "Conversations", exact: true }).click();
+  await page.waitForFunction(() => typeof window.releaseProjectBody === "function");
   await page.getByRole("button", { name: "Lock", exact: true }).click();
   await page.getByRole("heading", { name: "Unlock your workspace" }).waitFor();
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {
     throw new Error("The workspace should keep credentials out of browser storage");
   }
   const operatorToken = page.getByLabel("Local API token");
-  await operatorToken.pressSequentially(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  await operatorToken.click();
+  await operatorToken.fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  await page.evaluate(async () => {
+    window.releaseProjectBody();
+    delete window.releaseProjectBody;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  if (await page.locator("#conversation-project option").count()) {
+    throw new Error("An old project response populated the locked workspace.");
+  }
   if (await operatorToken.inputValue() !== process.env.HIVE_GUI_OPERATOR_TOKEN) {
     throw new Error("The operator token input did not receive the complete value.");
   }
@@ -208,6 +231,12 @@ try {
   if (await importedText.count() !== existing + 1) {
     throw new Error("The new operator-owned memory does not match the exported text");
   }
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("heading", { name: "Provider policy and local quotas" }).waitFor();
+  await page.locator("#provider-models").getByRole("listitem").filter({
+    hasText: "ollama/offline-first",
+  }).getByText("Eligible profile", { exact: true }).waitFor();
+  await page.locator("#provider-quotas").getByText("No quota windows recorded.").waitFor();
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Chromium GUI smoke passed at desktop and mobile viewport widths.");
 } finally {

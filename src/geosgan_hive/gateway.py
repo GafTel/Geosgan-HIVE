@@ -122,7 +122,7 @@ def _pinned_ollama_env(kwargs: dict):
     with a lock (gated local dispatches to one shared local endpoint are
     effectively sequential anyway). Restored afterwards."""
     api_base = str(kwargs.get("api_base") or "")
-    if not (api_base.startswith("http://127.0.0.1") or api_base.startswith("http://[::1]")):
+    if urlsplit(api_base).hostname not in ("127.0.0.1", "::1"):
         yield
         return
     with _OLLAMA_ENV_LOCK:

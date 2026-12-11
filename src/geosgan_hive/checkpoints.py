@@ -2808,6 +2808,27 @@ class CheckpointStore:
                 self._conn.rollback()
                 raise
 
+    def current_quota_windows(self, pool: str) -> list[dict[str, Any]]:
+        """Read current canonical quota counters without creating a reservation."""
+        now = self.now_iso()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN")
+            policy = self.quota_policy(pool)
+            if policy is None:
+                return []
+            result = []
+            for constraint in policy["constraints"]:
+                kind, period = constraint["kind"], constraint["period"]
+                window = quota_window_for(policy["anchor_iso"], period, now)
+                row = self._conn.execute(
+                    "SELECT used FROM quota_usage WHERE pool=? AND kind=? "
+                    "AND period=? AND window_start=?", (pool, kind, period, window),
+                ).fetchone()
+                used = int(row["used"]) if row else 0
+                result.append({**constraint, "window_start": window, "used": used,
+                               "remaining": max(0, constraint["limit"] - used)})
+            return result
+
     def quota_status(self, pool: str) -> list[dict[str, Any]]:
         """All usage rows of a pool (every historical window retained, never reset)."""
         with self._lock:

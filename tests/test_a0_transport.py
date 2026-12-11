@@ -386,3 +386,16 @@ def test_async_dispatch_uses_same_endpoint_protection(tmp_path, local_server, mo
     assert answer == "ok-local"
     assert captured and captured[0]["api_base"] == f"http://127.0.0.1:{port}"  # pinned
     store.close()
+
+
+@pytest.mark.parametrize("endpoint", ["https://127.0.0.1:11434", "https://[::1]:11434"])
+def test_https_literal_loopback_pins_ollama_environment(monkeypatch, endpoint):
+    import os
+
+    from geosgan_hive.gateway import _pinned_ollama_env
+
+    sentinel = "http://sentinel.invalid:1"
+    monkeypatch.setenv("OLLAMA_API_BASE", sentinel)
+    with _pinned_ollama_env({"api_base": endpoint}):
+        assert os.environ["OLLAMA_API_BASE"] == endpoint
+    assert os.environ["OLLAMA_API_BASE"] == sentinel

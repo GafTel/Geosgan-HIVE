@@ -442,6 +442,10 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                      "Content-Length": str(len(data))})
 
     # ---- usage ---------------------------------------------------------------------
+    @app.get("/v1/providers")
+    def providers(auth=Depends(get_operator)):
+        return rt.provider_snapshot()
+
     @app.get("/v1/resources")
     def resources(auth=Depends(get_operator)):
         return rt.resource_snapshot()
