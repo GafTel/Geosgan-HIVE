@@ -716,3 +716,41 @@ rollback qualification. Official remaining OpenAI quota and reset time
 are unavailable. The 90/10 reserve remains a planning target and no
 automatic quota recovery has been verified. Resume on this branch in
 the originating active Goal.
+
+## Checkpoint 25 — atomic provider-wait recovery
+
+`feat/fenced-run-recovery` is stacked on PR #21 at `27c3dd1`. Runtime
+`0be1a3d` validates the observed checkpoint generation, live lease, wait
+deadline and retry eligibility in one SQLite write transaction. The old
+runtime let manual resume try before the stored retry time and erased
+saved checkpoint fields on expiry. The corrected path preserves the
+stored transcript, counters and steps where authorized by the configured
+privacy mode. This covers both synchronous and asynchronous resume.
+
+The prior runtime failed both new recovery assertions. The current branch
+passed 68 focused checks, 11 CLI recovery checks and all 1,454 installed
+offline tests with 15 upstream Pydantic warnings. Chromium, lint,
+compilation and all 17 scripted demonstrations passed. The CLI and
+demo fixtures advance a simulated clock across retry eligibility.
+The wheel and normalized sdist rebuilt byte for byte at `152502c` and
+passed clean offline installs. A nonprivileged Fedora 44 container
+with network disabled passed the exact-runtime wheel and API dependency
+smoke at `6474581`. The two commits contain identical runtime sources.
+
+Migration and rollback drills covered schema 13 from `069c11a` and schema
+15 from `ac397bb` against the installed schema 16 runtime. Both old
+runtimes rejected the newer database and successfully reopened their own
+restored snapshots. The drills used synthetic data. Logs, source
+comparison and build hashes are under
+`/workspace/hive-mission-evidence/run-recovery/`.
+
+PR #20 and PR #21 passed all eight remote jobs. Next verify the new
+recovery draft, then wire operator recovery into the workspace's bounded
+worker queue using the guarded resume transition. Keep operator
+authorization and distinguish queue submission from lease takeover.
+Interactive pause should use an explicit resumable checkpoint at a safe
+step boundary. Keep metadata-only and durable conversation-turn
+semantics intact. The project license remains an owner decision.
+The Goal remains active. Official remaining OpenAI quota and reset time
+are unavailable. The 90/10 target remains a planning reserve, and quota
+recovery has not been verified.

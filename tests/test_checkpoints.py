@@ -309,6 +309,7 @@ def test_supervisor_suspends_and_resumes_without_repeating_steps(tmp_path, monke
         return ok_response(kwargs["model"], '{"next": "FINISH", "answer": "final answer"}')
 
     monkeypatch.setattr(litellm, "completion", phase2)
+    clock.advance(60)
     resumed = supervisor.resume("r1", owner="worker-1")
     assert resumed.suspended is False
     assert resumed.final_answer == "final answer"
@@ -452,6 +453,9 @@ def test_async_suspend_and_aresume(tmp_path, monkeypatch):
         monkeypatch.setattr(litellm, "acompletion", phase2)
         return await supervisor.aresume("ra", owner="worker-async")
 
+    with pytest.raises(CheckpointError, match="not eligible until"):
+        asyncio.run(run_phase2())
+    clock.advance(60)
     resumed = asyncio.run(run_phase2())
     assert resumed.final_answer == "async final"
     assert store.get("ra").state == ExecutionState.COMPLETED

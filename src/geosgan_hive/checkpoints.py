@@ -1686,6 +1686,47 @@ class CheckpointStore:
             ).fetchone()
             return int(row["lease_generation"])
 
+    def start_recovery(self, run_id: str, *, owner: str, generation: int) -> int:
+        """Validate and claim this suspended checkpoint in one transaction."""
+        expired = False
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            now = self.utcnow()
+            row = self._conn.execute(
+                "SELECT state, lease_generation, lease_owner, lease_expires_at, "
+                "deadline_at, next_attempt_at FROM runs WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if (row is None or row["lease_generation"] != generation
+                    or row["state"] not in (ExecutionState.WAITING_FOR_PROVIDER.value,
+                                            ExecutionState.READY_TO_RESUME.value)):
+                raise CheckpointError(f"cannot resume run {run_id!r}: checkpoint changed")
+            lease_expiry = row["lease_expires_at"]
+            if row["lease_owner"] is not None and (
+                lease_expiry is None or datetime.fromisoformat(lease_expiry) > now
+            ):
+                raise CheckpointError(f"run {run_id!r} is leased by another worker")
+            now_iso = now.isoformat(timespec="milliseconds")
+            if row["deadline_at"] and datetime.fromisoformat(row["deadline_at"]) <= now:
+                expired = True
+                self._conn.execute(
+                    "UPDATE runs SET state=?, error=?, lease_owner=NULL, "
+                    "lease_expires_at=NULL, updated_at=? WHERE run_id=?",
+                    (ExecutionState.FAILED.value, "maximum wait deadline exceeded",
+                     now_iso, run_id),
+                )
+            else:
+                retry_at = row["next_attempt_at"]
+                if retry_at and datetime.fromisoformat(retry_at) > now:
+                    raise CheckpointError(f"run {run_id!r} is not eligible until {retry_at}")
+                self._conn.execute(
+                    "UPDATE runs SET state=?, updated_at=?, lease_owner=?, "
+                    "lease_expires_at=?, lease_generation=lease_generation+1 WHERE run_id=?",
+                    (ExecutionState.RUNNING.value, now_iso, owner, self._lease_expiry(), run_id),
+                )
+        if expired:
+            raise CheckpointError(f"run {run_id!r} exceeded its maximum wait deadline")
+        return generation + 1
+
     def mark_running_gen(self, run_id: str, *, owner: str) -> int | None:
         """Like mark_running, but RETURNS the effective lease generation to the
         resuming worker (worker-owned identity; never re-read from SQLite later)."""

@@ -23,7 +23,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import litellm
@@ -309,6 +309,8 @@ def test_g7_resume_reconciles_persisted_physical_reservations(tmp_path, monkeypa
     # resume with the provider "recovered" (same store = same process view)
     monkeypatch.setattr(litellm, "completion", lambda **kw: ok_response(
         kw["model"], json.dumps({"next": "FINISH", "answer": "resumed"})))
+    retry_at = datetime.fromisoformat(store.get("g7").next_attempt_at)
+    monkeypatch.setattr(store, "_utcnow", lambda: retry_at)
     r = sup.resume("g7", owner="w2")
     assert r.final_answer == "resumed"
     cp = store.get("g7")
@@ -361,6 +363,8 @@ def test_g9_resume_uses_current_policy_not_checkpoint_snapshot(tmp_path, monkeyp
         raise litellm_exc.RateLimitError("429", llm_provider="ollama", model="primary")
 
     monkeypatch.setattr(litellm, "completion", still_failing)
+    retry_at = datetime.fromisoformat(store.get("g9").next_attempt_at)
+    monkeypatch.setattr(store, "_utcnow", lambda: retry_at)
     r2 = sup.resume("g9", owner="w")
     # current policy (OFF) governs: NO fallback model was ever dispatched
     assert set(dispatched) == {PRIMARY}

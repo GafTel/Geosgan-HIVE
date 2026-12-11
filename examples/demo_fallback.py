@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -120,7 +121,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         db = str(Path(tmp) / "checkpoints.db")
         store = CheckpointStore(db, persist_mode=PersistMode.RESUMABLE,
-                                lease_ttl_seconds=60.0)
+                                lease_ttl_seconds=60.0,
+                                utcnow=lambda: datetime.fromtimestamp(clock(), tz=UTC))
         wait_policy = FallbackPolicy(mode=FallbackMode.WAIT, cooldown_seconds=30.0,
                                      max_wait_seconds=300.0)
         sup_llm = gateway.bind(PRIMARY, agent="supervisor", fallback=wait_policy)
@@ -155,6 +157,7 @@ def main() -> None:
             return ok(kwargs["model"], json.dumps({"next": "FINISH", "answer": "resumed!"}))
 
         litellm.completion = finish
+        clock.advance(31)  # advance the scripted clock beyond the stored cooldown
         resumed = analyst.resume("demo-wait", owner="demo-worker")
         print(f"   resumed answer: {resumed.final_answer!r}, "
               f"final state={store.get('demo-wait').state.value}")
