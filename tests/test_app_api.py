@@ -1208,3 +1208,45 @@ def test_run_model_override_applies_only_to_selected_role(rt, monkeypatch):
     assert configs[1].agents is original.agents
     assert configs[2] is original
     assert original.agents[0].model == original.supervisor.model == "ollama/llama3.2"
+
+
+@pytest.mark.anyio
+async def test_provider_status_is_operator_only_and_redacts_account_details(rt):
+    from datetime import UTC, datetime, timedelta
+
+    first, second, _, _ = configure_local_model_choices(rt)
+    profile = rt.hive_config.cloud.profiles[0]
+    pool = profile.quotas[0].pool
+    earlier = datetime.now(UTC) - timedelta(days=3)
+    anchor = earlier.isoformat()
+    limit = 2**60
+    for reservation, day, used in (("old", earlier, 3), ("current", datetime.now(UTC), 7)):
+        rt.store.reserve_quota_batch(
+            reservation, pool=pool, anchor_iso=anchor, now_iso=day.isoformat(),
+            items=[{"kind": "requests", "period": "day", "amount": used}],
+            limits={("requests", "day"): limit},
+            constraints=[{"kind": "requests", "period": "day", "limit": limit}],
+        )
+    before = rt.store.quota_status(pool)
+    async with make_client(rt, token=None) as client:
+        assert (await client.get("/v1/providers")).status_code == 401
+    async with make_client(rt, token=CL_TOK) as client:
+        assert (await client.get("/v1/providers")).status_code == 403
+    async with make_client(rt) as client:
+        response = await client.get("/v1/providers")
+        assert response.status_code == 200
+        report = response.json()
+        assert report["zero_cost"] is True
+        assert report["models"][0] == {
+            "id": first, "provider": "ollama", "profile_eligible": True,
+        }
+        [local] = report["local_quotas"]
+        assert local["models"][:2] == [first, second]
+        [window] = local["windows"]
+        assert window["limit"] == str(limit)
+        assert window["used"] == "7"
+        assert window["remaining"] == str(limit - 7)
+        assert "evidence_ref" not in response.text
+        for private in (pool, anchor, profile.account_fingerprint, "localhost:11434"):
+            assert private not in response.text
+    assert rt.store.quota_status(pool) == before

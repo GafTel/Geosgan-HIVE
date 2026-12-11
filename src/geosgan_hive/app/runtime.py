@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any
 from ..agent_config import HiveConfig
 from ..approvals import ApprovalManager
 from ..checkpoints import CheckpointStore
-from ..cloud_profiles import BillingEnforcement, CloudProfileRegistry
+from ..cloud_profiles import (
+    ZERO_COST_RELEASE_LOCAL_PROVIDERS,
+    BillingEnforcement,
+    CloudProfileRegistry,
+)
 from ..fallback import FallbackMode
 from ..sources import SourceRegistry
 from ..tool_factory import build_tool_gateway
@@ -148,7 +152,6 @@ class ApiRuntime:
             profile = registry.profile_for(model)
             evidence = profile.verification_evidence if profile else None
             if (model.startswith("ollama/")
-                    and not model.casefold().endswith((":cloud", "-cloud"))
                     and evidence is not None
                     and evidence.billing_enforcement == BillingEnforcement.LOCAL_INFERENCE
                     and registry.live_dispatch_eligible(model, now=now)[0]):
@@ -285,6 +288,41 @@ class ApiRuntime:
     def release_stream(self, token: str) -> None:
         with self._streams_lock:
             self._streams.discard(token)
+
+    def provider_snapshot(self) -> dict[str, Any]:
+        """Operator view of profile eligibility and HIVE's local quota counters."""
+        cloud = self.hive_config.cloud
+        if cloud is None:
+            return {"zero_cost": False, "models": [], "local_quotas": []}
+        registry = CloudProfileRegistry.from_config(cloud)
+        now = self.store.utcnow()
+        models = []
+        quota_models: dict[tuple[str, str], list[str]] = {}
+        for profile in cloud.profiles:
+            for model in profile.models:
+                eligible = (registry.live_dispatch_eligible(model, now=now)[0]
+                            if registry.zero_cost else None)
+                models.append({"id": model, "provider": profile.provider,
+                               "profile_eligible": eligible})
+                evidence = profile.verification_evidence
+                pool = registry.quota_pool(model)
+                if (registry.zero_cost and profile.provider in ZERO_COST_RELEASE_LOCAL_PROVIDERS
+                        and pool and evidence
+                        and evidence.billing_enforcement == BillingEnforcement.LOCAL_INFERENCE):
+                    quota_models.setdefault((profile.provider, pool), []).append(model)
+        return {
+            "zero_cost": registry.zero_cost,
+            "models": models,
+            "local_quotas": [
+                {"provider": provider, "models": grouped_models,
+                 "windows": [
+                     {**window, **{key: str(window[key])
+                                   for key in ("limit", "used", "remaining")}}
+                     for window in self.store.current_quota_windows(pool)
+                 ]}
+                for (provider, pool), grouped_models in quota_models.items()
+            ],
+        }
 
     def resource_snapshot(self) -> dict[str, int | float | str | None]:
         """On-demand process counters. No sampler runs in the background."""

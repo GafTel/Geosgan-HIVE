@@ -149,3 +149,15 @@ and dispatch policies apply. The selector is unavailable when a routing block
 is configured or the team can suspend while waiting for a provider, because
 operator recovery reloads the team configuration. Conversation turns keep
 their existing configured policy.
+
+## Monitoring providers and local quotas
+
+Unlock with an operator token and open **Settings** to see registered model
+profile eligibility and quota counters for each local account group. The
+counters come from HIVE's durable reservations in the current quota window.
+They include reserved requests or bounded tokens and can be higher than
+actual model consumption. The panel does not poll the provider or verify
+service availability. It omits endpoints, credentials, account identifiers
+and evidence details. A quota window appears after the first reservation is
+recorded. To change provider configuration, edit the team YAML as the local
+operator and restart the service.

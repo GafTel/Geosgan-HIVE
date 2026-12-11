@@ -181,6 +181,13 @@
           <section class="surface"><h2>Configured team</h2><ul id="agent-list" class="records"></ul></section>
           <section class="surface"><h2>Usage</h2><pre id="usage"></pre>
             <h2>Application resources</h2><dl id="resources"></dl></section>
+          <section class="surface" id="provider-status" hidden>
+            <h2>Provider policy and local quotas</h2>
+            <p>Quota counters cover HIVE reservations. Profile eligibility depends on
+              the configured policy. Dispatch also checks the endpoint and budget.</p>
+            <ul id="provider-models" class="records"></ul>
+            <ul id="provider-quotas" class="records"></ul>
+          </section>
         </div>
       </section>
     </div>

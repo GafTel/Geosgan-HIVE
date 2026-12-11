@@ -34,6 +34,7 @@ function list(id, items, fallback) {
 
 async function request(path, { method = "GET", data, blob = false, file } = {}) {
   const generation = ui.generation;
+  if (!ui.token) throw new DOMException("Workspace locked", "AbortError");
   const response = await fetch(path, {
     method,
     headers: {
@@ -60,7 +61,9 @@ async function request(path, { method = "GET", data, blob = false, file } = {}) 
     throw new Error(`The local API returned ${response.status}.`);
   }
   if (response.status === 204) return null;
-  return blob ? response.blob() : response.json();
+  const result = await (blob ? response.blob() : response.json());
+  if (generation !== ui.generation) throw new DOMException("Session changed", "AbortError");
+  return result;
 }
 
 async function work(button, callback) {
@@ -86,12 +89,14 @@ function lock() {
   resetSensitiveNotes();
   ui.capabilities = null;
   for (const id of ["run-list", "run-events", "run-artifacts", "project-list",
-    "conversation-list", "conversation-history", "attachment-list", "memory-list", "approval-list", "agent-list"]) {
+    "conversation-list", "conversation-history", "attachment-list", "memory-list", "approval-list", "agent-list",
+    "provider-models", "provider-quotas"]) {
     byId(id).replaceChildren();
   }
   byId("run-detail").textContent = "Select a run.";
   byId("usage").textContent = "";
   byId("resources").replaceChildren();
+  byId("provider-status").hidden = true;
   for (const id of ["conversation-project", "memory-project", "run-agent", "run-model"]) {
     byId(id).replaceChildren();
   }
@@ -410,6 +415,22 @@ async function refreshApprovals() {
   }), "No approval requests.");
 }
 
+async function refreshProviders() {
+  const snapshot = await request("/v1/providers");
+  list("provider-models", snapshot.models.map((model) =>
+    row(model.id, element("p", model.profile_eligible === null ? "Custom policy" :
+      model.profile_eligible ? "Eligible profile" : "Blocked by profile policy"))
+  ), "No provider profiles configured.");
+  list("provider-quotas", snapshot.local_quotas.map((account) =>
+    row(account.provider, element("p", account.models.join(", ")),
+      ...account.windows.map((quota) => element("p",
+        `${quota.kind} per ${quota.period}: ${quota.used} of ${quota.limit} reserved, ` +
+        `${quota.remaining} remaining since ${quota.window_start}`)),
+      ...(!account.windows.length ? [element("p", "No quota windows recorded.")] : []))
+  ), "No local quota pools configured.");
+  byId("provider-status").hidden = false;
+}
+
 async function refreshSettings() {
   const { supervisor, agents, operator, resource_profile: profile } = ui.capabilities;
   list("agent-list", [supervisor, ...agents].map((agent) =>
@@ -429,6 +450,7 @@ async function refreshSettings() {
   byId("usage").textContent = `Resource profile: ${profile}\n` +
     (usage ? JSON.stringify(usage.run ?? usage.usage_by_agent, null, 2) :
       "Select a run to see its usage.");
+  if (operator) await refreshProviders();
 }
 
 function onForm(id, callback) {
