@@ -158,6 +158,10 @@ def test_quota_exhaustion_suspends_with_reliable_local_window_then_recovers(tmp_
     assert cp.physical_reserved == 0
     assert [r for r in store.quota_status(POOL_A) if r["kind"] == "requests"][0]["used"] == 1
 
+    with pytest.raises(CheckpointError, match="not eligible until"):
+        sup.resume(result.run_id)
+    assert store.get(result.run_id) == cp
+
     # process "restart" + window rollover: resume in the next window succeeds
     clock["now"] = t0 + timedelta(days=2)
     resumed = sup.resume(result.run_id)
@@ -255,11 +259,16 @@ def test_deadline_expiry_and_cancellation_on_quota_suspension(tmp_path, monkeypa
     gate.engine.reserve_for_model(M1, "pre-1", TokenEstimate(1, 1), now=t0)
     result = sup.run("task")
     assert result.suspended
+    before = store.get(result.run_id)
     # deadline passes -> resume fails, run FAILED
     clock["now"] = t0 + timedelta(hours=2)
     with pytest.raises(CheckpointError):
         sup.resume(result.run_id)
-    assert store.get(result.run_id).state == ExecutionState.FAILED
+    expired = store.get(result.run_id)
+    assert expired.state == ExecutionState.FAILED
+    assert expired.transcript_json == before.transcript_json
+    assert expired.counters_json == before.counters_json
+    assert expired.steps_json == before.steps_json
     store.close()
 
     # cancellation of a suspended run

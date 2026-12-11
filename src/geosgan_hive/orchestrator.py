@@ -544,15 +544,7 @@ class Supervisor:
                     f"run {run_id!r} has a corrupt config snapshot; refusing to resume "
                     f"from it: {exc}"
                 ) from exc
-        if cp.deadline_at and store.now_iso() >= cp.deadline_at:
-            store.mark_failed(run_id, owner=None, error="maximum wait deadline exceeded")
-            raise CheckpointError(f"run {run_id!r} exceeded its maximum wait deadline")
-        gen = store.claim_lease_gen(run_id, owner)
-        if gen is None:
-            raise CheckpointError(f"run {run_id!r} is leased by another worker")
-        gen = store.mark_running_gen(run_id, owner=owner)
-        if gen is None:
-            raise CheckpointError(f"cannot resume run {run_id!r}: lease lost")
+        gen = store.start_recovery(run_id, owner=owner, generation=cp.lease_generation)
         self._start_lease_keeper(run_id, owner)
         ctx = self.collaboration.context_for(run_id)
         # worker-owned identity from THIS worker's own claim/transition
@@ -859,15 +851,7 @@ class Supervisor:
                     f"run {run_id!r} has a corrupt config snapshot; refusing to resume "
                     f"from it: {exc}"
                 ) from exc
-        if cp.deadline_at and store.now_iso() >= cp.deadline_at:
-            store.mark_failed(run_id, owner=None, error="maximum wait deadline exceeded")
-            raise CheckpointError(f"run {run_id!r} exceeded its maximum wait deadline")
-        gen = store.claim_lease_gen(run_id, owner)
-        if gen is None:
-            raise CheckpointError(f"run {run_id!r} is leased by another worker")
-        gen = store.mark_running_gen(run_id, owner=owner)
-        if gen is None:
-            raise CheckpointError(f"cannot resume run {run_id!r}: lease lost")
+        gen = store.start_recovery(run_id, owner=owner, generation=cp.lease_generation)
         self._start_lease_keeper_async(run_id, owner)
         ctx = self.collaboration.context_for(run_id)
         ctx.lease_owner = owner
