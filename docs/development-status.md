@@ -897,3 +897,32 @@ Evidence is under
 active. Official quota and reset information remain unavailable and
 the 90/10 target remains a planning reserve. Automatic resumption after
 exhausted quota remains unverified.
+
+
+## Checkpoint 30 — Owner identities and historical Vibe terms
+
+RC1 source remains `35dff24` in draft PR #25. The licensing audit is
+stacked in draft PR #26. The owner confirmed both personal identities,
+project ownership, Vibe tool use, the end of their Pro subscription,
+and Apache 2.0 intent. The standard commercial and consumer terms
+published before the Vibe-attributed commits support eligible output
+redistribution. The exact account agreement and any separate third-party
+rights remain release gates. See [the audit](release-licensing.md).
+
+A controlled offline packaging probe verified the unmodified Apache
+license text and SPDX metadata in both wheel and source distribution.
+No product code changed. Native provenance subjects matched 12 of 17
+exact wheels. The 65-wheel portable bundle stays on hold for redistribution
+pending compiled-component notice and source review. No real inference
+measurements were obtained in this checkpoint.
+
+Next map the native wheel build inputs to component licenses and
+notice or source obligations, beginning with the `tokenizers` Rust
+lockfile and its release build configuration. In parallel, qualify
+the core-only distribution path and run the local Fedora validation
+on a host with an authorized model. Evidence is under
+`/workspace/hive-mission-evidence/v1-rc1/licensing/`.
+
+The Goal remains active. Official usage and reset telemetry were
+unavailable. The 90/10 target remains a planning reserve. Automatic
+continuation after quota restrictions is unverified.

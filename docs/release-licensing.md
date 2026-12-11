@@ -17,19 +17,57 @@ corroborate that some commits are associated with GitHub accounts or signed.
 Commit attribution, co-author trailers, and signature verification identify
 contributions and do not establish a copyright grant.
 
-The owner needs to establish the right to license every incorporated
-contribution and imported work. Attribution names can represent aliases,
-automation, or assisted authoring. Determine the actual rights holders and
-retain any applicable assignment, contribution terms, or permission records
-in an access-controlled location. No private contracts or author emails
-belong in release artifacts.
+The project owner confirmed that Arrituta and GafTel are their own
+identities, that Vibe Nuage Agent was a development tool they used, and
+that they no longer use Vibe or maintain a Pro subscription. They
+reaffirmed Apache 2.0 for the core. This resolves the identity question
+for the two personal aliases.
 
-After verification, copy the official Apache License 2.0 text without
-changes to the root `LICENSE`. Use `Apache-2.0` as the SPDX expression in
-`project.license` and include `LICENSE` plus any applicable notice files in
-the distribution. Keep any optional copyright application language and
-trademark scope statements outside the official text. Verify the built
-metadata and packaged files before approval.
+### Historical Vibe terms
+
+The 14 author commits and nine additional co-author commits attributed
+to Vibe span November 24 through December 4, 2026. Their cumulative
+diffs touch 213 paths still present at RC1, including 76 source files
+and 87 test files. The affected areas include orchestration, the tool
+gateway, quota and provider fallback, web and document operations, MCP,
+memory, projects, and conversations. One attributed commit has no
+changed paths. These counts describe Git history. They cannot identify
+which lines Vibe generated. A scan of source, tests, examples, and
+scripts found no explicit copied-code or external-license markers.
+
+The published standard commercial terms effective September 25 and
+consumer terms effective October 8 (EEA) and October 12 (rest of world)
+predate the attributed commits. They assign Mistral's rights in eligible
+output to the customer or user. The reviewed provisions support
+redistributing independently distributed generated code to the extent
+the applicable terms grant rights in it. Service integration and
+third-party content have separate restrictions. The commercial
+termination provision ends service access and the consumer provisions
+preserve accrued rights. No reviewed clause revokes an eligible output
+assignment when a Pro subscription ends.
+
+The historical account agreement and any overrides remain unverified.
+The assignment conveys Mistral's rights and cannot clear rights held by
+others. If a separate agreement or incorporated third-party material
+surfaces, identify the affected files and evaluate the specific grant.
+Preserve compatible material with its required notices, or independently
+reimplement or remove affected code where permission is unavailable.
+Keep account agreements and personal data out of public artifacts.
+
+[Commercial terms](https://legal.mistral.ai/terms/commercial-terms-of-service/) ·
+[EEA consumer terms](https://legal.mistral.ai/terms/eu-consumers-terms-of-service/) ·
+[Rest-of-world consumer terms](https://legal.mistral.ai/terms/row-consumer-terms/) ·
+[Additional terms](https://legal.mistral.ai/terms/additional-terms/)
+
+### Apache packaging qualification
+
+A private offline build from RC1 used the official unmodified Apache 2.0
+text and the SPDX expression `Apache-2.0`. The wheel reported
+`License-Expression: Apache-2.0` and `License-File: LICENSE` and the
+source distribution reported the same expression. Both contained an
+exact copy of the official text. The release tree remains pending the
+rights gate. Determine whether incorporated material carries attribution
+that must be included in NOTICE before distributing the core.
 
 [Official legal text](https://www.apache.org/licenses/LICENSE-2.0.txt) ·
 [Apache FAQ](https://www.apache.org/foundation/license-faq.html)
@@ -54,10 +92,22 @@ third-party inventory that identifies the exact redistributed artifacts and
 notice locations. A project NOTICE must carry applicable attribution from
 incorporated material. It cannot grant rights or change license terms.
 
-PyPI returned a publishing attestation for the exact `tokenizers` wheel
-whose stated SHA-256 matches the local artifact. The published provenance
-identifies the `huggingface/tokenizers` release workflow. The digest check
-does not establish the binary's complete component inventory or obligations.
+PyPI returned provenance statements whose subject filenames and SHA-256
+digests matched 12 of the 17 exact native wheels, including the
+`tokenizers` wheel published by the Hugging Face release workflow.
+The public endpoints returned no statement for `fastuuid`,
+`pydantic_core`, `PyYAML`, `regex`, or `tiktoken` for the
+selected artifacts. The review compared statement subjects with local
+artifacts. Signature verification and complete compiled-component
+inventories remain pending. ELF dependency inspection identifies
+dynamic library references and cannot enumerate statically linked
+components, including Rust crates.
+
+Keep the portable wheelhouse as qualification evidence until binary
+component, copyright, notice, and source obligations are documented.
+Once core rights are cleared, a viable distribution path is to ship the
+pure-Python wheel and source distribution and let users obtain pinned
+dependencies directly from the original registry before offline use.
 
 The review covers the selected Linux wheelhouse only. Any Windows or macOS
 offline bundle would need its own exact wheel and binary review. Models are
