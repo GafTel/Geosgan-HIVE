@@ -964,3 +964,15 @@ CI for this exact candidate. Keep artifacts private until owner
 approval. The Fedora Ollama probe remains ready for an authorized host.
 Native wheel obligations remain open. Preserve the active Goal and
 90/10 reserve estimate. No official quota telemetry is available.
+
+## Checkpoint 33 — CI de integración y calificación independiente
+
+El run 48873514227 completó ocho trabajos con éxito para
+`86aa579cb37f383f3a6f934be0c934599f7aa7b9`. El runtime de
+`35dff24` sigue intacto. Aceptación real en Fedora pendiente del
+informe del propietario. Bundle offline retenido. Reanudar comparando
+la configuración de compilación publicada de tokenizers con las marcas
+binarias y continuar el inventario y los avisos por cada wheel nativo.
+
+La rama documental separada registra diagnóstico de Fedora y criterios
+para calificar inferencia remota. Goal activo y reserva 90/10 estimada.

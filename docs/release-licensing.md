@@ -161,3 +161,18 @@ generated material incorporated unattributed third-party code. If
 separate terms or imported material were used, retain the relevant terms
 or identify the material privately so its redistribution rights can be
 checked.
+
+### Evidencia binaria adicional de tokenizers
+
+El wheel Linux x86_64 auditado tiene SHA-256
+`376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87`.
+La extensión define localmente el símbolo `onig_new` y contiene
+referencias a `onig-6.5.3`, `esaxx-rs-0.1.10`, `esaxx.cpp` y
+`pyo3-0.29.2`. El ELF no declara Oniguruma como dependencia dinámica.
+Esto sustenta incluir el COPYING de Oniguruma en cualquier futura
+redistribución del wheel, además de conservar los avisos aplicables
+de los crates identificados. El COPYING exige aviso de copyright,
+condiciones y descargo en los materiales de distribución binaria.
+Las marcas no completan un inventario del binario. Sigue pendiente
+confirmar las demás dependencias compiladas, la configuración exacta
+y cualquier obligación de código fuente.
