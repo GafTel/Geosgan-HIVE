@@ -51,3 +51,29 @@ del propietario para el cambio de la puerta.
 La fase de implementación arranca únicamente después de la aceptación
 de RC1. El primer hito es un expediente de calificación y una matriz
 de pruebas sintéticas. No supone consumir servicios externos.
+
+## Amenazas y pruebas de aceptación de v1.1.0
+
+| Riesgo prioritario | Límite de confianza | Prueba sin servicios externos |
+| --- | --- | --- |
+| P0. Cobro por cambio de plan o por reintento | La aprobación y la barrera se vinculan al proveedor, cuenta, credencial, ruta y operación. Si la prueba de vigencia no puede verificarse, se bloquea el despacho. | Simular cambio de cuenta, nuevo precio, renovación, evidencia obsoleta y credencial rotada entre selección y envío. Afirmar cero llamadas al transporte. |
+| P0. Duplicado tras timeout o caída | Persistir intención y reserva antes del envío. Una solicitud que pudo salir queda incierta y consume su peor caso hasta reconciliación verificable. | Inyectar caída antes y después de escribir al socket y antes de confirmar. Reiniciar dos trabajadores. Afirmar que ningún resultado incierto origina una repetición automática. |
+| P0. Carrera de cuotas | Transacción única para verificar identidad, ventana, idempotencia y límites de todos los contadores necesarios. | Ejecutar procesos paralelos sobre SQLite, cruzar ventanas y simular servicio externo que consume la misma cuota. Afirmar bloqueo si no se puede establecer saldo fiable. |
+| P0. Fuga de información o secretos | Construir el cuerpo remoto mediante proyección autorizada. Mantener el secreto en el transporte. Modelos y herramientas no controlan destinos. | Adjuntar tokens y datos sintéticos a memoria, documentos y respuestas no confiables. Interceptar el transporte de prueba y comprobar que el cuerpo, logs y trazas excluyen los datos. |
+| P0. Redirección o cambio de destino | Origen de conexión, identidad TLS y política de salida fuera del agente. Tratar DNS, contenido y redirecciones como entradas no confiables. | Simular destinos no autorizados y fallos de certificado. Comprobar rechazo antes de enviar secretos o contenido. |
+| P1. Salida incompleta y fallback en cadena | Repetir autorización y reserva por ruta. Acotar tiempo, longitud y número de intentos. El perfil ligero prefiere ejecución secuencial. | Simular 429, streaming truncado, cuota local y remota agotada, Ollama ausente, reinicio de reloj y espera cancelada. Comprobar estado durable y ausencia de reintentos ilimitados. |
+
+Orden propuesto para v1.1.0: primero el expediente verificable,
+con Gemini, Groq y Cloudflare como candidatos documentales y
+OpenRouter después por su segundo salto de enrutamiento. Después,
+adaptadores simulados, migración reversible y pruebas de concurrencia.
+Luego, piloto autorizado de una operación y un proveedor con datos
+sintéticos. La selección remota automática y el uso híbrido quedan
+para cuando pase ese piloto y exista un control de reversión probado.
+
+Riesgos abiertos: condiciones y cuotas cambiantes, evidencia de
+cuenta no observable, descuadre entre contadores, procesamiento
+regional y términos del modelo, y ausencia de idempotencia remota
+en algunas rutas. Si ninguno ofrece una barrera verificable en la
+cuenta real, v1.1.0 conserva Ollama y la investigación documental.
+La [matriz](v1.1-provider-research.md) registra el estado por proveedor.

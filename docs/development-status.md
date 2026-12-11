@@ -976,3 +976,18 @@ binarias y continuar el inventario y los avisos por cada wheel nativo.
 
 La rama documental separada registra diagnóstico de Fedora y criterios
 para calificar inferencia remota. Goal activo y reserva 90/10 estimada.
+
+## Checkpoint 34 — Investigación de proveedores y binarios
+
+Investigación local en `research/v1.1-zero-cost-cloud`, desde
+`df78999`. Se verificaron 18 fuentes oficiales con copias y SHA-256 en
+`/workspace/hive-mission-evidence/v1-rc1/cloud-research/`. Ningún
+proveedor está calificado para producción. Priorizar pruebas
+sintéticas del vínculo de facturación y, por separado, la revisión
+documental de Gemini, Groq, Cloudflare y OpenRouter.
+
+Los 17 wheels nativos tienen un inventario de marcadores binarios
+y hashes por objeto. Resolver avisos de crates y fuentes incorporadas
+antes de distribuir. El candidato `86aa579` y runtime `35dff24`
+siguen congelados, con aceptación Fedora pendiente. Goal activo.
+Reserva 90/10 estimada. Telemetría de cuota no verificada.

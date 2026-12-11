@@ -176,3 +176,18 @@ condiciones y descargo en los materiales de distribución binaria.
 Las marcas no completan un inventario del binario. Sigue pendiente
 confirmar las demás dependencias compiladas, la configuración exacta
 y cualquier obligación de código fuente.
+
+### Inventario reproducible de marcadores nativos
+
+Se inspeccionaron los 17 wheels nativos seleccionados y se registraron
+SHA-256 del wheel y sus objetos, dependencias ELF y marcadores de rutas
+de crates en `licensing/exact-native-source-markers.json`. Los
+marcadores más numerosos corresponden a litellm (191), hf-xet (71),
+tokenizers (42) y pydantic-core (27). También aparecen en tiktoken,
+jiter, fastuuid y rpds-py. Cero marcadores en los otros wheels no
+descarta bibliotecas enlazadas, C incorporado o símbolos eliminados.
+El análisis tampoco certifica qué partes de un crate llegan al
+binario ni la totalidad de la procedencia. No se distribuye el
+wheelhouse. El siguiente paso es mapear esas rutas a los manifiestos
+de las versiones exactas, conservar avisos originales y resolver
+cualquier obligación de acceso al código correspondiente antes del GO.
