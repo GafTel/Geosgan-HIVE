@@ -1126,3 +1126,85 @@ async def test_suspended_run_timing_is_owner_scoped_and_can_be_cancelled(tmp_pat
     finally:
         rt.shutdown()
         rt.store.close()
+
+
+def configure_local_model_choices(rt):
+    from datetime import UTC, datetime
+
+    from geosgan_hive.agent_config import CloudConfig
+
+    first, second = "ollama/offline-first", "ollama/offline-second"
+    cloud_tag, hosted = "ollama/example:cloud", "openrouter/example"
+    now = datetime.now(UTC).isoformat()
+    fingerprint = "a" * 64
+    rt.hive_config.cloud = CloudConfig.model_validate({
+        "zero_cost": True, "max_spend_usd": 0, "trusted_evidence_binding": True,
+        "profiles": [{
+            "provider": "ollama", "models": [first, second, cloud_tag],
+            "billing": "free_tier_verified", "verified_free": True,
+            "billing_verified": True, "overage_billing_disabled": True,
+            "verified_at": now, "verification_ttl_days": 30,
+            "account_label": "local", "account_fingerprint": fingerprint,
+            "quota_window_start": now, "quota_reset_semantics": "operator_attested",
+            "verification_evidence": {
+                "source": "local_inference_runtime", "evidence_ref": "offline",
+                "collected_at": now, "collected_by": "test", "credential_bound": True,
+                "billing_enforcement": "local_inference", "account_fingerprint": fingerprint,
+                "endpoint": "http://localhost:11434",
+            },
+            "quotas": [{"pool": f"ollama:acct:{fingerprint}",
+                        "max_requests": 100, "period": "day"}],
+        }],
+    })
+    rt.hive_config.agents[0].selectable_models = (first, second, cloud_tag, hosted)
+    return first, second, cloud_tag, hosted
+
+
+@pytest.mark.anyio
+async def test_run_model_selection_is_scoped_and_idempotent(rt, monkeypatch):
+    first, second, cloud_tag, hosted = configure_local_model_choices(rt)
+    submissions = []
+    monkeypatch.setattr(rt, "submit_run", lambda **kwargs: submissions.append(kwargs))
+    async with make_client(rt, token=CL_TOK) as client:
+        caps = (await client.get("/v1/capabilities")).json()
+        assert caps["supervisor"]["selectable_models"] == []
+        assert caps["agents"][0]["selectable_models"] == [first, second]
+        payload = {"task": "offline", "agent": "researcher", "idempotency_key": "model-select"}
+        for choice in (hosted, cloud_tag, "ollama/not-approved"):
+            response = await client.post("/v1/runs", json={**payload, "model": choice})
+            assert response.status_code == 422
+        assert (await client.post("/v1/runs", json={
+            **payload, "agent": None, "model": first,
+        })).status_code == 422
+        assert not submissions
+        assert (await client.post("/v1/runs", json={**payload, "model": first})).status_code == 202
+        assert submissions[0]["model"] == first
+        assert (await client.post("/v1/runs", json={**payload, "model": second})).status_code == 409
+        assert len(submissions) == 1
+
+
+def test_run_model_override_applies_only_to_selected_role(rt, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from geosgan_hive import factory
+
+    first, second, _, _ = configure_local_model_choices(rt)
+    rt.hive_config.supervisor.selectable_models = (second,)
+    original = rt.hive_config
+    configs = []
+
+    def build_team(config, *_args, **_kwargs):
+        configs.append(config)
+        return SimpleNamespace(run=lambda *_args, **_kwargs: None), {}
+
+    monkeypatch.setattr(factory, "build_team", build_team)
+    rt._execute_run("specialist", "offline", "researcher", Event(), model=first)
+    rt._execute_run("automatic", "offline", None, Event(), model=second)
+    rt._execute_run("default", "offline", None, Event())
+    assert configs[0].agents[0].model == first
+    assert configs[0].supervisor is original.supervisor
+    assert configs[1].supervisor.model == second
+    assert configs[1].agents is original.agents
+    assert configs[2] is original
+    assert original.agents[0].model == original.supervisor.model == "ollama/llama3.2"

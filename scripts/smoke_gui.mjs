@@ -30,9 +30,18 @@ try {
   await page.getByRole("button", { name: "Run task" }).click();
   await page.locator("#run-detail").getByText("e2e done").waitFor({ timeout: 15_000 });
   console.log(`Scripted browser run round trip: ${Math.round(performance.now() - runStart)} ms`);
+  await page.getByLabel("Model", { exact: true }).waitFor({ state: "hidden" });
   await page.getByLabel("Agent", { exact: true }).selectOption("researcher");
+  await page.getByLabel("Model", { exact: true }).selectOption("ollama/offline-first");
   await page.getByLabel("Task for the agent team").fill("Offline manual agent smoke test");
-  await page.getByRole("button", { name: "Run task" }).click();
+  const [manual] = await Promise.all([
+    page.waitForRequest(request => request.method() === "POST"
+      && new URL(request.url()).pathname === "/v1/runs"),
+    page.getByRole("button", { name: "Run task" }).click(),
+  ]);
+  if (manual.postDataJSON().model !== "ollama/offline-first") {
+    throw new Error("The run did not submit the selected local model.");
+  }
   await page.locator("#run-detail").getByText("agent says ok").waitFor({ timeout: 15_000 });
 
   await page.getByRole("button", { name: "Offline suspended run", exact: true }).click();
@@ -177,7 +186,10 @@ try {
     throw new Error("The workspace should keep credentials out of browser storage");
   }
   const operatorToken = page.getByLabel("Local API token");
-  await operatorToken.fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  await operatorToken.pressSequentially(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  if (await operatorToken.inputValue() !== process.env.HIVE_GUI_OPERATOR_TOKEN) {
+    throw new Error("The operator token input did not receive the complete value.");
+  }
   const [capabilities] = await Promise.all([
     page.waitForResponse(response => response.url() === new URL("/v1/capabilities", url).href,
       { timeout: 5000 }),

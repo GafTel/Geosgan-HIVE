@@ -33,6 +33,7 @@ class SubmitRunRequest(BaseModel):
 
     task: str = Field(min_length=1, max_length=20_000)
     agent: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, min_length=1, max_length=256)
     idempotency_key: str = Field(min_length=1, max_length=128,
                                  pattern=r"^[A-Za-z0-9._:-]{1,128}$")
 
@@ -152,11 +153,13 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             "zero_cost_local_providers": ["ollama"],
             "agents": [
                 {"name": a.name, "model": a.model,
+                 "selectable_models": rt.selectable_models(a.name),
                  "tools": sorted(a.permissions.allowed_tools)
                  if a.permissions.allow_tools else []}
                 for a in hc.agents
             ],
-            "supervisor": {"name": hc.supervisor.name, "model": hc.supervisor.model},
+            "supervisor": {"name": hc.supervisor.name, "model": hc.supervisor.model,
+                           "selectable_models": rt.selectable_models(None)},
             "tools_enabled": list(hc.tools.enabled) if hc.tools else [],
             "apis_enabled": list(hc.apis.enabled) if hc.apis else [],
             "documents_enabled": bool(hc.documents and hc.documents.enabled),
@@ -179,6 +182,9 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                 and req.agent != rt.hive_config.supervisor.name:
             raise HTTPException(status_code=422, detail=error_body(
                 422, "unknown agent — rejected"))
+        if req.model is not None and req.model not in rt.selectable_models(req.agent):
+            raise HTTPException(422, detail=error_body(422, "model is unavailable for this agent"))
+        override = {"model": req.model} if req.model is not None else {}
         body = await request.body()
         if len(body) > cfg.max_body_bytes:
             raise HTTPException(status_code=413, detail=error_body(413))
@@ -196,13 +202,13 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             if row is None and orig not in rt._active:
                 try:
                     rt.submit_run(run_id=orig, task=req.task, agent=req.agent,
-                                  auth=auth)
+                                  auth=auth, **override)
                 except RuntimeError:
                     pass  # queue full: the original submission stays claimable
             return JSONResponse(status_code=202, content={
                 "run_id": orig, "state": "replayed", "idempotent": True})
         try:
-            rt.submit_run(run_id=run_id, task=req.task, agent=req.agent, auth=auth)
+            rt.submit_run(run_id=run_id, task=req.task, agent=req.agent, auth=auth, **override)
         except RuntimeError:
             raise HTTPException(status_code=429, detail=error_body(
                 429, "run queue full — try later")) from None
