@@ -139,6 +139,12 @@ marks the run failed and retains the transcript and counters already stored
 under its privacy mode.
 [Recovery worker and CLI](../README.md#recovery-worker-and-cli)
 
+An operator API client can send `POST /v1/runs/{run_id}/resume` with
+`lease_generation` from the current run detail. A `202` response acknowledges
+the request, and `queued: false` indicates that the same run already has local
+work pending. A `409` indicates the checkpoint changed or is ineligible.
+Check the run detail to confirm the outcome.
+
 ## Selecting a local model for a task
 
 The **Runs** form uses the configured default unless you choose an approved

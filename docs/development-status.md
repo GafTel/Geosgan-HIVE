@@ -754,3 +754,36 @@ semantics intact. The project license remains an owner decision.
 The Goal remains active. Official remaining OpenAI quota and reset time
 are unavailable. The 90/10 target remains a planning reserve, and quota
 recovery has not been verified.
+
+## Checkpoint 26 — operator recovery in the local workspace
+
+`feat/workspace-run-recovery` is stacked on PR #22 at `e29d88d`.
+Runtime `b14edb1` adds an operator-only resume request bound to the
+observed checkpoint generation. It uses the existing bounded queue and
+atomically claims the checkpoint at execution time. Duplicate local
+submissions leave one job pending. Cancellation by the original owner
+wins before a queued recovery can start. The API never replaces run
+ownership and leaves the existing lease-takeover endpoint available for
+its existing purpose.
+
+Offline regression passed all 1,456 tests with 15 upstream Pydantic
+warnings. Chromium verified operator resume from the workspace. Lint,
+compilation and all 17 scripted demonstrations passed. All 86 package
+source files and assets match the installed runtime. The wheel and
+normalized sdist rebuilt byte for byte and passed clean offline
+installs. The exact wheel and API dependencies passed the Fedora 44
+user-level test in a container without network access. The runtime
+passed the synthetic schema 15 upgrade and rollback drill. Evidence
+and checksummed builds are under
+`/workspace/hive-mission-evidence/web-recovery/`.
+
+PR #22 passed all eight jobs in workflow 48746809830. Verify the
+workspace-recovery draft CI next. Implement a distinct manual pause at a
+safe supervisor boundary for opted-in durable runs. Fence the pause by
+lease generation, keep paused runs out of automated provider recovery,
+and account for current model selection and conversation-turn isolation
+before exposing the control. Retain the current authorization checks.
+The project's open-source license remains an owner decision. The Goal
+is active. Official remaining OpenAI quota and reset time are unavailable.
+The 90/10 target remains a planning reserve. Automatic resumption after
+quota exhaustion has not been verified.
