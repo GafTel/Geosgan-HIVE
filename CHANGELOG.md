@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 1.0.0rc1
+
+- Adds isolated projects, durable conversation turns, private attachments,
+  scoped memory search, editing and transfer, and consent-based sensitive notes.
+- Adds the authenticated loopback workspace with approved local model selection,
+  operator quota visibility, cancellation, pause and explicit recovery.
+- Preserves the local-first zero-cost gate, scoped tool authorization and
+  durable SQLite quotas. Cloud inference remains blocked in zero-cost mode.
+- Introduces schema 17 for manual pause. Upgrade a copy and retain the prior
+  environment and snapshot for rollback.
+
+See the [candidate qualification and onboarding guide](docs/release-1.0.0rc1.md).
+
 ## 0.9.0 - MCP & API Engine (branch feat/mcp-api-engine) — RELEASE CANDIDATE
 
 Built on v0.8.0 (main @ 6b86c5d). **Schema v13 unchanged** (no migration).
