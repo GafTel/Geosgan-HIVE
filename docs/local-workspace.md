@@ -132,8 +132,9 @@ contacting a provider or taking a lease. For runs configured with durable
 resume, use the existing operator recovery procedure. Conversation turns
 still use their separate terminal cancellation and recovery rules.
 Operator recovery respects the stored eligibility time and acquires the
-checkpoint lease atomically. An elapsed wait deadline ends the run and
-retains the transcript and counters already stored under its privacy mode.
+checkpoint lease atomically. A recovery attempt after the wait deadline
+marks the run failed and retains the transcript and counters already stored
+under its privacy mode.
 [Recovery worker and CLI](../README.md#recovery-worker-and-cli)
 
 ## Selecting a local model for a task

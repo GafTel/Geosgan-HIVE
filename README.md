@@ -457,7 +457,9 @@ Env overrides: `HIVE_FALLBACK_*`, `HIVE_CHECKPOINT_*`, and per-agent
 Automatic recovery is opt-in and needs a running HIVE process (nothing is installed
 as an OS service). The worker discovers eligible suspended runs (persisted
 `next_attempt_at` and deadline honored, no busy polling, clean shutdown, same lease
-mechanism as manual resume):
+mechanism as manual resume). Manual recovery also waits until the stored
+`next_attempt_at`. An attempted recovery after the deadline marks the run
+failed and preserves the available checkpoint history.
 
 ```bash
 geosgan-hive --recovery-worker                 # run the worker until Ctrl+C
