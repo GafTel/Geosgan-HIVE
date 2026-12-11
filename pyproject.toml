@@ -8,6 +8,8 @@ version = "1.0.0rc1"
 description = "GEOSGAN HIVE: hybrid multi-agent AI system (central supervisor + specialist agents on independent models)"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "litellm>=1.40",
     "pydantic>=2.7",

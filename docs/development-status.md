@@ -864,3 +864,103 @@ and approve publication. The Goal remains active. Official remaining
 quota and reset time are unavailable. The 90/10 target remains a
 planning reserve. Automatic resumption after quota exhaustion has
 not been verified.
+
+## Checkpoint 29 — conditional license and real-model acceptance
+
+RC1 `35dff24` passed all eight exact-tree jobs on PR #25. The owner
+conditionally authorized Apache-2.0 for the core and reserved brand,
+model and independent commercial rights. Git and public commit metadata
+establish attribution for the observed history, but no rights grant for
+all incorporated contributions was found. Hold the root LICENSE and SPDX
+metadata change until core rights are established. The unmodified official
+Apache text is staged in the evidence directory.
+
+The exact portable bundle contains 65 dependency wheels, including 17
+with native objects. The audit extracted 78 unmodified notices. The
+`tokenizers` binary wheel omits a detected license file. The hash-locked
+source includes Apache 2.0 and a Cargo lock, and the published PyPI
+attestation statement matches the wheel digest. Exact compiled-component
+notice and source obligations remain to be verified before redistributing
+the bundle. See [the licensing review](release-licensing.md).
+
+A controlled host check found no Ollama executable, default loopback
+listener or local Ollama model directory. No real-model result is
+claimed. The [Fedora validation guide](fedora-local-validation.md)
+covers controlled installation and CPU, memory, latency, recovery and
+egress evidence using separately authorized local model files.
+
+Next verify the contribution rights with owner evidence. As independent
+work, continue binary provenance review and run the real-model guide
+when an authorized host with a suitable installed model is available.
+Evidence is under
+`/workspace/hive-mission-evidence/v1-rc1/licensing/`. The Goal remains
+active. Official quota and reset information remain unavailable and
+the 90/10 target remains a planning reserve. Automatic resumption after
+exhausted quota remains unverified.
+
+
+## Checkpoint 30 — Owner identities and historical Vibe terms
+
+RC1 source remains `35dff24` in draft PR #25. The licensing audit is
+stacked in draft PR #26. The owner confirmed both personal identities,
+project ownership, Vibe tool use, the end of their Pro subscription,
+and Apache 2.0 intent. The standard commercial and consumer terms
+published before the Vibe-attributed commits support eligible output
+redistribution. The exact account agreement and any separate third-party
+rights remain release gates. See [the audit](release-licensing.md).
+
+A controlled offline packaging probe verified the unmodified Apache
+license text and SPDX metadata in both wheel and source distribution.
+No product code changed. Native provenance subjects matched 12 of 17
+exact wheels. The 65-wheel portable bundle stays on hold for redistribution
+pending compiled-component notice and source review. No real inference
+measurements were obtained in this checkpoint.
+
+Next map the native wheel build inputs to component licenses and
+notice or source obligations, beginning with the `tokenizers` Rust
+lockfile and its release build configuration. In parallel, qualify
+the core-only distribution path and run the local Fedora validation
+on a host with an authorized model. Evidence is under
+`/workspace/hive-mission-evidence/v1-rc1/licensing/`.
+
+The Goal remains active. Official usage and reset telemetry were
+unavailable. The 90/10 target remains a planning reserve. Automatic
+continuation after quota restrictions is unverified.
+
+## Checkpoint 31 — Separate standard and offline qualification
+
+Standard qualification files are staged privately at
+`/workspace/hive-mission-evidence/v1-rc1/standard-qualification/`.
+Both original and independently rebuilt RC1 artifact manifests match.
+The standard directory separately verifies the wheel, sdist, source
+commit, and hash-pinned requirements. Apache grant and publication gates
+remain open. The complete portable archive stays held on native notices
+and source obligations. The tokenizers source inventory now records the
+Maturin/PyO3 configuration and 151 locked registry candidates.
+
+The Fedora direct CPU probe compiled and produced an expected
+machine-readable refusal in this Cloud environment with external
+interfaces. Ollama is unavailable here and the namespace creation test
+failed at the UID map. No real inference or HIVE workflow was measured.
+Next run the documented qualification on a Fedora host with offline
+loopback and an authorized installed model. Continue mapping native
+build inputs, features, licenses, and source obligations independently.
+The release runtime source is still `35dff24`. Official quota telemetry
+and automatic recovery remain unverified. Keep the 90/10 planning reserve
+and the existing Goal active.
+
+## Checkpoint 32 — Apache 2.0 standard candidate
+
+The exact runtime remains `35dff24`. Reviewed the official historical
+commercial and consumer assignments and the separate Usage Policy.
+All 23 Vibe-attributed diffs were checked for provenance markers and
+binary changes. No concrete third-party grant conflict surfaced.
+The owner-approved Apache 2.0 text and PEP 639 metadata are applied
+to the eligible core. Preserve the existing history and keep the
+offline bundle held separately.
+
+Next verify reproducible builds, license inclusion, clean installs and
+CI for this exact candidate. Keep artifacts private until owner
+approval. The Fedora Ollama probe remains ready for an authorized host.
+Native wheel obligations remain open. Preserve the active Goal and
+90/10 reserve estimate. No official quota telemetry is available.
