@@ -13,8 +13,7 @@ recorded events, registered artifact downloads, approvals, projects, durable
 conversation turns, conversation notes, private attachments, memory
 management, local model selection for tasks, and usage status. **Run turn** starts a
 supervisor run and links it to the selected conversation. **Add note**
-saves the message. Browser provider configuration and interactive pause/resume
-are pending.
+saves the message. Provider configuration is managed through the local team YAML.
 
 | Profile | Concurrent runs | Outstanding run cap | Parallel agents | Output tokens per call cap | Task character cap |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -173,3 +172,18 @@ service availability. It omits endpoints, credentials, account identifiers
 and evidence details. A quota window appears after the first reservation is
 recorded. To change provider configuration, edit the team YAML as the local
 operator and restart the service.
+
+
+## Pausing a run
+
+**Pause run** is available for the initial execution of an automatic task
+using its configured model, with the zero-cost gate active and resumable
+storage explicitly enabled. Pause takes effect at the next supervisor
+boundary after the active step finishes. Pending pause requests are held in
+the active process until that boundary. Paused runs are excluded from
+automatic provider recovery. An operator can resume a paused run with the
+original team configuration. Owners can still cancel a paused run.
+
+The resumable mode stores the transcript in local plaintext SQLite.
+Schema 17 records manual pause states. For rollback, restore the snapshot
+from before the migration using the previous version and a separate path.

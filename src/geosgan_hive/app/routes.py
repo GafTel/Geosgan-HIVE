@@ -233,7 +233,8 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
     def list_suspended(auth=Depends(get_operator)):
         rows = [r for r in rt.store.list_runs()
                 if r.state in (ExecutionState.WAITING_FOR_PROVIDER.value,
-                               ExecutionState.READY_TO_RESUME.value)]
+                               ExecutionState.READY_TO_RESUME.value,
+                               ExecutionState.PAUSED.value)]
         return {"suspended": [_public_run(r) for r in rows[:MAX_LIST]]}
 
     @app.post("/v1/runs/{run_id}/recover")
@@ -258,6 +259,12 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             raise HTTPException(429, detail=error_body(429, "run queue full — try later")) from None
         return {"run_id": run_id, "queued": queued}
 
+    @app.post("/v1/runs/{run_id}/pause", status_code=202)
+    def pause_run(req: ResumeRequest, run_id: str = Depends(owned_run)):
+        if not rt.request_pause(run_id, generation=req.lease_generation):
+            raise HTTPException(409, detail=error_body(409, "run is not available to pause"))
+        return {"run_id": run_id, "pause_requested": True}
+
     @app.get("/v1/runs/{run_id}")
     def get_run(run_id: str = Depends(owned_run), auth=Depends(get_auth)):
         row = rt.store.get(run_id)
@@ -273,8 +280,10 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                     "tool_reservations": 0}
         recovery_available = auth.is_operator and rt.recovery_available(row)
         recovery_pending = recovery_available and rt.recovery_pending(run_id)
+        pause_pending = rt.pause_pending(row)
         return {**_public_run(row), "recovery_pending": recovery_pending,
-                "recovery_available": recovery_available and not recovery_pending}
+                "recovery_available": recovery_available and not recovery_pending,
+                "pause_available": pause_pending is False, "pause_pending": pause_pending is True}
 
     @app.get("/v1/runs/{run_id}/events")
     def get_events(run_id: str = Depends(owned_run),

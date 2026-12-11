@@ -52,6 +52,15 @@ try {
   await suspendedRun.getByRole("button", { name: "Cancel run" }).click();
   await suspendedRun.getByText("cancelled", { exact: true }).waitFor();
 
+  await page.getByLabel("Agent", { exact: true }).selectOption("");
+  await page.getByLabel("Task for the agent team").fill("Offline manual pause");
+  await page.getByRole("button", { name: "Run task" }).click();
+  const pausedRun = page.locator("#run-detail");
+  await pausedRun.getByRole("button", { name: "Pause run", exact: true }).click();
+  await pausedRun.getByText("paused", { exact: true }).waitFor();
+  await pausedRun.getByRole("button", { name: "Resume run", exact: true })
+    .waitFor({ state: "hidden" });
+
   await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByLabel("Project name").fill("Offline smoke project");
   await page.getByRole("button", { name: "Create project" }).click();
@@ -242,6 +251,9 @@ try {
   const recoveredRun = page.locator("#run-detail");
   await recoveredRun.getByRole("button", { name: "Resume run", exact: true }).click();
   await recoveredRun.getByText("e2e done", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Offline manual pause", exact: true }).click();
+  await page.locator("#run-detail").getByRole("button", { name: "Resume run", exact: true }).click();
+  await page.locator("#run-detail").getByText("e2e done", { exact: true }).waitFor();
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Chromium GUI smoke passed at desktop and mobile viewport widths.");
 } finally {

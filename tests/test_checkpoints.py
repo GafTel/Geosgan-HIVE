@@ -461,3 +461,26 @@ def test_async_suspend_and_aresume(tmp_path, monkeypatch):
     assert store.get("ra").state == ExecutionState.COMPLETED
     assert calls.count("ollama/analyst") == 1
     store.close()
+
+
+def test_schema16_is_backed_up_before_pause_states(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from geosgan_hive import checkpoints
+
+    path = tmp_path / "schema16.db"
+    with monkeypatch.context() as old:
+        old.setattr(checkpoints, "SCHEMA_VERSION", 16)
+        with closing(CheckpointStore(str(path))) as prior:
+            prior.create_run(run_id="prior", owner="fixture", task="synthetic",
+                             agent="supervisor", model="ollama/local")
+            prior.cancel("prior")
+    with closing(CheckpointStore(str(path))) as upgraded:
+        assert upgraded.get("prior").state == ExecutionState.CANCELLED
+    [snapshot] = (tmp_path / "schema16.db.backups").glob("*.db")
+    with monkeypatch.context() as old:
+        old.setattr(checkpoints, "SCHEMA_VERSION", 16)
+        with pytest.raises(CheckpointError, match="schema_version 17"):
+            CheckpointStore(str(path))
+        with closing(CheckpointStore(str(snapshot))) as restored:
+            assert restored.get("prior").state == ExecutionState.CANCELLED
