@@ -22,7 +22,7 @@ import json
 import os
 import stat
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import litellm
@@ -112,6 +112,8 @@ def test_a1_root_task_id_preserved_across_suspend_and_resume(tmp_path, monkeypat
         return ok_response(kwargs["model"], json.dumps({"next": "FINISH", "answer": "ok"}))
 
     monkeypatch.setattr(litellm, "completion", finish)
+    retry_at = datetime.fromisoformat(store.get("a1").next_attempt_at)
+    monkeypatch.setattr(store, "_utcnow", lambda: retry_at)
     r2 = sup.resume("a1", owner="w")
     assert r2.root_task_id == cp.root_task_id  # resume keeps the ORIGINAL root task id
     assert r2.run_id == "a1"
