@@ -3,8 +3,8 @@
 const byId = (id) => document.getElementById(id);
 const ui = { token: "", generation: 0, view: "runs", run: null, runInspection: 0, timer: null,
   conversation: null, pendingTurn: null, memorySearch: 0, sensitiveNoteRequest: 0, shownSensitiveNote: null, sensitiveNoteTimer: null, cursor: 0, capabilities: null };
-const liveStates = new Set(["queued", "running", "waiting_for_provider", "ready_to_resume"]);
-const suspendedStates = new Set(["waiting_for_provider", "ready_to_resume"]);
+const liveStates = new Set(["queued", "running", "waiting_for_provider", "ready_to_resume", "paused"]);
+const suspendedStates = new Set(["waiting_for_provider", "ready_to_resume", "paused"]);
 
 function announce(message = "") { byId("status").textContent = message; }
 
@@ -174,7 +174,8 @@ async function inspectRun(runId) {
   if (liveStates.has(run.state)) {
     if (suspendedStates.has(run.state)) {
       const status = run.state === "waiting_for_provider"
-        ? "Waiting for an eligible provider." : "Ready for operator recovery.";
+        ? "Waiting for an eligible provider." : run.state === "paused"
+          ? "Paused. An operator can resume this run." : "Ready for operator recovery.";
       detail.append(element("p", status));
       if (run.next_attempt_at) detail.append(element("p", `Retry eligible at: ${run.next_attempt_at}`));
       if (run.deadline_at) detail.append(element("p", `Wait deadline: ${run.deadline_at}`));
@@ -185,6 +186,12 @@ async function inspectRun(runId) {
         if (ui.run === runId && ui.view === "runs") await inspectRun(runId);
       }));
     }
+    if (run.pause_pending) detail.append(element("p", "Pause requested."));
+    if (run.pause_available) detail.append(action("Pause run", async () => {
+      await request(`/v1/runs/${id}/pause`, { method: "POST",
+        data: { lease_generation: run.lease_generation } });
+      if (ui.run === runId && ui.view === "runs") await inspectRun(runId);
+    }));
     detail.append(action("Cancel run", async () => {
       await request(`/v1/runs/${id}/cancel`, { method: "POST" });
       if (ui.run === runId && ui.view === "runs") {

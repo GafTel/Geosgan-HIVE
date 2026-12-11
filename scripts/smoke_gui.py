@@ -15,6 +15,7 @@ import uvicorn
 from geosgan_hive.app import create_app
 from geosgan_hive.app.security import token_digest
 from geosgan_hive.gateway import ModelGateway
+from geosgan_hive.llm import FakeLLM
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +52,33 @@ def main() -> None:
             deadline_at="2099-01-02T00:00:00+00:00",
         )
         seed_recoverable_run(rt, "smoke-eligible")
+        pause_released = threading.Event()
+        factory = rt.llm_factory
+        request_pause = rt.request_pause
+
+        def scripted_pause_factory(agent):
+            if agent != "supervisor":
+                return factory(agent)
+            default = factory(agent)
+
+            def respond(messages):
+                if (any(message.content == "Offline manual pause" for message in messages)
+                        and len(messages) == 2):
+                    if not pause_released.wait(10):
+                        raise RuntimeError("The browser did not request the fixture pause")
+                    return '{"next":"unknown"}'
+                return default.complete(messages)
+
+            return FakeLLM(handler=respond)
+
+        def release_after_request(run_id, *, generation):
+            accepted = request_pause(run_id, generation=generation)
+            if accepted:
+                pause_released.set()
+            return accepted
+
+        rt.llm_factory = scripted_pause_factory
+        rt.request_pause = release_after_request
         server = uvicorn.Server(uvicorn.Config(
             create_app(rt), host="127.0.0.1", port=port, log_level="warning",
             proxy_headers=False,

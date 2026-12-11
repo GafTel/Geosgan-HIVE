@@ -112,7 +112,7 @@ async def test_health_open_ready_authed(rt):
         assert r.status_code == 401  # protected
     async with make_client(rt) as c:
         r = await c.get("/v1/ready")
-        assert r.status_code == 200 and r.json()["schema_version"] == 16
+        assert r.status_code == 200 and r.json()["schema_version"] == 17
 
 
 @pytest.mark.anyio
@@ -1318,3 +1318,68 @@ async def test_operator_resume_queues_once_and_preserves_run_owner(rt, monkeypat
         if not cancel_queued:
             assert result.json()["result"] == "e2e done"
         assert (await operator.post(endpoint, json=payload)).status_code == 409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("call_limit", [1, 3])
+async def test_manual_pause_preserves_boundary_and_requires_operator_resume(rt, call_limit):
+    from threading import Event
+
+    import anyio
+
+    from geosgan_hive.gateway import ModelGateway
+
+    configure_local_model_choices(rt)
+    rt.hive_config.supervisor.limits.max_calls_per_run = call_limit
+    rt.run_gateway_factory = lambda: ModelGateway(tracker=rt.tracker, environ={})
+    entered, release = Event(), Event()
+    calls = []
+
+    def respond(messages):
+        calls.append(messages)
+        if len(calls) == 1:
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("fixture timed out")
+            return '{"next":"unknown"}'
+        return '{"next":"FINISH","answer":"resumed from pause"}'
+
+    rt.llm_factory = lambda _agent: FakeLLM(handler=respond)
+    async with (make_client(rt, token=CL_TOK) as client,
+                make_client(rt, token=CL2_TOK) as other,
+                make_client(rt) as operator):
+        accepted = await client.post("/v1/runs", json={
+            "task": "Pause fixture", "idempotency_key": "pause-test",
+        })
+        assert accepted.status_code == 202
+        path = f"/v1/runs/{accepted.json()['run_id']}"
+        try:
+            assert await anyio.to_thread.run_sync(entered.wait, 2)
+            row = (await client.get(path)).json()
+            assert row["pause_available"]
+            payload = {"lease_generation": row["lease_generation"]}
+            assert (await other.post(path + "/pause", json=payload)).status_code == 404
+            assert (await client.post(path + "/pause", json=payload)).status_code == 202
+            assert (await client.get(path)).json()["pause_pending"]
+        finally:
+            release.set()
+        with anyio.fail_after(5):
+            while (await client.get(path)).json()["state"] != "paused":
+                await anyio.sleep(0.02)
+        paused = (await operator.get(path)).json()
+        assert paused["step_count"] == 1
+        assert paused["next_attempt_at"] is None
+        assert rt.store.list_eligible() == []
+        assert len(calls) == 1
+        assert (await client.post(path + "/resume", json=payload)).status_code == 403
+        assert (await operator.post(path + "/resume", json=payload)).status_code == 202
+        with anyio.fail_after(5):
+            while (row := (await client.get(path)).json())["state"] not in ("completed", "failed"):
+                await anyio.sleep(0.02)
+        if call_limit == 1:
+            assert row["state"] == "failed"
+            assert len(calls) == 1
+        else:
+            assert row["state"] == "completed"
+            assert len(calls) == 2
+            assert any("unknown" in message.content for message in calls[1])

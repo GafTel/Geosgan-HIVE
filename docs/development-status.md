@@ -787,3 +787,39 @@ The project's open-source license remains an owner decision. The Goal
 is active. Official remaining OpenAI quota and reset time are unavailable.
 The 90/10 target remains a planning reserve. Automatic resumption after
 quota exhaustion has not been verified.
+
+## Checkpoint 27 — durable manual pause
+
+`feat/workspace-manual-pause` is stacked on PR #23 at `20d659a`.
+The runtime at `1c427b2` accepts a pause from the run owner or operator
+for initial automatic runs using the configured model, with the
+zero-cost gate active and resumable storage enabled. The supervisor
+checkpoints between steps and releases the fenced lease. The request
+is in-process until that boundary. An operator can explicitly resume
+the paused run with the original team configuration. Provider recovery
+does not pick up manually paused runs. The durable run counters
+continue to enforce the call budget after resume.
+
+SQLite schema 17 records the paused state. The installed prior
+schema 16 runtime rejected the migrated synthetic database and
+successfully opened its restored pre-migration snapshot. Evidence
+includes the original cancellation state and separate restored path.
+
+All 1,459 installed offline tests passed with 15 upstream Pydantic
+warnings. Chromium exercised owner pause and operator resume at
+desktop and mobile widths. All 17 scripted demonstrations, lint and
+compilation passed. All 86 package sources and assets matched the
+installed runtime. Wheel and normalized sdist rebuilt byte for byte
+at `1c427b2`, passed clean offline installs, and the wheel passed the
+Fedora 44 user-level smoke in a network-disabled container. Test logs,
+rollback evidence and artifacts are under
+`/workspace/hive-mission-evidence/manual-pause/`.
+
+PR #23 passed all eight remote jobs in workflow 48808825080. Next
+collect the manual-pause draft result, independently review release
+readiness and qualify a versioned candidate with documented platform
+coverage, upgrade and rollback. The license of GEOSGAN HIVE remains
+an owner decision before open-source release. The Goal is still
+active. Official quota balance and reset time are unavailable. The
+90/10 target remains a planning reserve. Automatic resumption after
+quota exhaustion has not been verified.

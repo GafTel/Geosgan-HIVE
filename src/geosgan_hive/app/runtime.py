@@ -74,6 +74,7 @@ class ApiRuntime:
     _runs_lock: threading.Lock = field(default_factory=threading.Lock)
     _active: dict[str, Any] = field(default_factory=dict)   # run_id -> Future
     _cancel_events: dict[str, threading.Event] = field(default_factory=dict)
+    _pause_events: dict[str, threading.Event] = field(default_factory=dict)
     _streams: set[str] = field(default_factory=set)
     _streams_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -177,12 +178,19 @@ class ApiRuntime:
             else:
                 self._execute_run(run_id, task, agent, ev, conversation_turn)
 
-        self._enqueue(run_id, execute, cancel_event=ev,
+        cloud = self.hive_config.cloud
+        pause_event = None
+        if (conversation_turn is None and agent in (None, self.hive_config.supervisor.name)
+                and model is None and self.store.persist_mode == PersistMode.RESUMABLE
+                and cloud is not None and cloud.zero_cost):
+            pause_event = threading.Event()
+        self._enqueue(run_id, execute, cancel_event=ev, pause_event=pause_event,
                       on_accept=lambda: self.set_owner(run_id, auth),
                       new_only=conversation_turn is not None)
 
     def _enqueue(self, run_id: str, execute: Callable[[], None], *,
                  cancel_event: threading.Event | None = None,
+                 pause_event: threading.Event | None = None,
                  on_accept: Callable[[], None] | None = None,
                  new_only: bool = False) -> bool:
         def work():
@@ -192,6 +200,7 @@ class ApiRuntime:
                 with self._runs_lock:
                     self._active.pop(run_id, None)
                     self._cancel_events.pop(run_id, None)
+                    self._pause_events.pop(run_id, None)
                     self._pending.release()
 
         with self._runs_lock:
@@ -204,11 +213,32 @@ class ApiRuntime:
                     on_accept()
                 if cancel_event is not None:
                     self._cancel_events[run_id] = cancel_event
+                if pause_event is not None:
+                    self._pause_events[run_id] = pause_event
                 self._active[run_id] = self._executor.submit(work)
             except BaseException:
                 self._cancel_events.pop(run_id, None)
+                self._pause_events.pop(run_id, None)
                 self._pending.release()
                 raise
+            return True
+
+    def pause_pending(self, row: RunCheckpoint) -> bool | None:
+        if row.state != ExecutionState.RUNNING or row.persist_mode != PersistMode.RESUMABLE:
+            return None
+        with self._runs_lock:
+            event = self._pause_events.get(row.run_id)
+            return event.is_set() if event is not None else None
+
+    def request_pause(self, run_id: str, *, generation: int) -> bool:
+        with self._runs_lock:
+            event = self._pause_events.get(run_id)
+            row = self.store.get(run_id) if event is not None else None
+            if (row is None or row.state != ExecutionState.RUNNING
+                    or row.persist_mode != PersistMode.RESUMABLE
+                    or row.lease_generation != generation):
+                return False
+            event.set()
             return True
 
     def recovery_pending(self, run_id: str) -> bool:
@@ -216,9 +246,14 @@ class ApiRuntime:
             return run_id in self._active
 
     def recovery_available(self, row: RunCheckpoint) -> bool:
-        if (row.state not in (ExecutionState.WAITING_FOR_PROVIDER, ExecutionState.READY_TO_RESUME)
+        if (row.state not in (ExecutionState.WAITING_FOR_PROVIDER, ExecutionState.READY_TO_RESUME,
+                              ExecutionState.PAUSED)
                 or row.persist_mode != PersistMode.RESUMABLE
                 or row.transcript_json is None):
+            return False
+        if row.state == ExecutionState.PAUSED and (
+            row.config_json != self.hive_config.model_dump_json()
+        ):
             return False
         now = self.store.utcnow()
         try:
@@ -292,7 +327,13 @@ class ApiRuntime:
             supervisor = self._build_supervisor(config)
             selected_agent = agent if agent != self.hive_config.supervisor.name else None
             if conversation_turn is None:
-                supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
+                with self._runs_lock:
+                    pause_event = self._pause_events.get(run_id)
+                if pause_event is None:
+                    supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
+                else:
+                    supervisor.run(task, run_id=run_id, selected_agent=selected_agent,
+                                   pause_requested=pause_event.is_set)
             else:
                 supervisor.run(
                     task, run_id=run_id,

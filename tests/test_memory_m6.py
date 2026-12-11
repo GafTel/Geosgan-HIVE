@@ -258,7 +258,7 @@ def test_migration_recovers_reviewed_v15_lineage(tmp_path):
     cp = CheckpointStore(path)
     try:
         version = cp._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        assert version[0] == "16"
+        assert version[0] == "17"
         backup, = (tmp_path / "memory-v15.db.backups").glob("*.db")
         assert verify_backup(backup)
         restored = restore_database(backup, tmp_path / "restored-v15.db")

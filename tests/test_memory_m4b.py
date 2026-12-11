@@ -126,7 +126,7 @@ def tables(path: str) -> set[str]:
 
 
 def test_current_and_future_versions_rejected():
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION == 17
     assert db_version.__name__  # sanity
 
 
@@ -136,7 +136,7 @@ def test_migration_v14_fixture_preserves_data_and_backs_up(tmp_path):
     assert db_version(p) == "14"
     assert "projects" not in tables(p)
     cp = CheckpointStore(p)  # migrates 14 -> 16 with a verified backup
-    assert db_version(p) == "16"
+    assert db_version(p) == "17"
     for t in ("projects", "project_members", "conversations",
               "conversation_messages", "project_audit", "conversation_audit"):
         assert t in tables(p)
@@ -156,7 +156,7 @@ def test_migration_v14_fixture_preserves_data_and_backs_up(tmp_path):
     assert verify_backup(os.path.join(bdir, backups[0]))
     # idempotent reopen
     cp2 = CheckpointStore(p)
-    assert db_version(p) == "16"
+    assert db_version(p) == "17"
     cp._conn.close()
     cp2._conn.close()
 
@@ -164,7 +164,7 @@ def test_migration_v14_fixture_preserves_data_and_backs_up(tmp_path):
 def test_fresh_database_needs_no_backup(tmp_path):
     p = str(tmp_path / "fresh.db")
     CheckpointStore(p)
-    assert db_version(p) == "16"
+    assert db_version(p) == "17"
     assert not os.path.exists(p + ".backups")  # empty DB: no backup required
 
 
@@ -206,7 +206,7 @@ def test_interrupted_migration_rolls_back_and_retries(tmp_path, monkeypatch):
     assert "projects" not in tables(p)
     # retry completes the migration, data preserved
     cp = CheckpointStore(p)
-    assert db_version(p) == "16"
+    assert db_version(p) == "17"
     assert "projects" in tables(p)
     assert cp._conn.execute(
         "SELECT COUNT(*) FROM runs WHERE run_id='run_legacy'").fetchone()[0] == 1
@@ -232,7 +232,7 @@ def test_concurrent_initialization_is_safe(tmp_path):
     for t in threads:
         t.join()
     assert results == ["ok"] * 6, results
-    assert db_version(p) == "16"
+    assert db_version(p) == "17"
 
 
 def test_unsupported_future_schema_rejected(tmp_path):
@@ -252,7 +252,7 @@ def test_v14_runtime_rejects_newer_database(tmp_path):
     `v > SCHEMA_VERSION` guard verified by test_unsupported_future_schema."""
     p = str(tmp_path / "x.db")
     CheckpointStore(p)  # current schema
-    assert db_version(p) == "16" > "14"
+    assert db_version(p) == "17" > "14"
     # simulate the v14 runtime's guard directly
     conn = sqlite3.connect(p)
     v = int(conn.execute(

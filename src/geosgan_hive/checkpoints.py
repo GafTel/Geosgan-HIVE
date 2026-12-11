@@ -24,7 +24,8 @@ from .errors import CheckpointError, QuotaExhaustedError
 #: v0.10.0 M4B: schema v15 = v14 + projects/conversations/messages + durable
 #: runs.owner. Older runtimes refuse v15 via the same `v > SCHEMA_VERSION` check.
 #: v16 preserves reviewed consolidation dependencies across revision pruning.
-SCHEMA_VERSION = 16
+#: v17 adds the PAUSED state. Earlier runtimes cannot interpret it.
+SCHEMA_VERSION = 17
 
 _ATTACHMENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_attachments (
@@ -562,6 +563,7 @@ class ExecutionState(StrEnum):
     RUNNING = "running"
     WAITING_FOR_PROVIDER = "waiting_for_provider"
     READY_TO_RESUME = "ready_to_resume"
+    PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -1051,6 +1053,10 @@ class CheckpointStore:
                         self._migrate_14_to_15()
                     elif v == 15:
                         self._migrate_15_to_16()
+                    elif v == 16:
+                        self._conn.execute(
+                            "UPDATE meta SET value='17' WHERE key='schema_version'"
+                        )
                     else:
                         raise CheckpointError(
                             f"checkpoint database {self.path!r} has schema_version {v}, "
@@ -1442,8 +1448,9 @@ class CheckpointStore:
     def list_suspended(self) -> list[RunCheckpoint]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM runs WHERE state IN (?, ?) ORDER BY created_at",
-                (ExecutionState.WAITING_FOR_PROVIDER.value, ExecutionState.READY_TO_RESUME.value),
+                "SELECT * FROM runs WHERE state IN (?, ?, ?) ORDER BY created_at",
+                (ExecutionState.WAITING_FOR_PROVIDER.value, ExecutionState.READY_TO_RESUME.value,
+                 ExecutionState.PAUSED.value),
             ).fetchall()
         return [self._to_checkpoint(r) for r in rows]
 
@@ -1686,6 +1693,27 @@ class CheckpointStore:
             ).fetchone()
             return int(row["lease_generation"])
 
+    def pause_running(self, run_id: str, *, owner: str, generation: int,
+                      step_count: int, transcript_json: str, counters_json: str,
+                      steps_json: str, route_json: str) -> None:
+        """Save a manual checkpoint and release the still-current worker lease."""
+        if self.persist_mode != PersistMode.RESUMABLE:
+            raise CheckpointError("manual pause requires resumable checkpoint storage")
+        now = self.now_iso()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE runs SET state=?, updated_at=?, step_count=?, transcript_json=?, "
+                "counters_json=?, steps_json=?, route_json=?, error=NULL, "
+                "lease_owner=NULL, lease_expires_at=NULL, deadline_at=NULL, next_attempt_at=NULL "
+                "WHERE run_id=? AND state=? AND persist_mode=? AND lease_owner=? "
+                "AND lease_generation=? AND lease_expires_at>?",
+                (ExecutionState.PAUSED.value, now, step_count, transcript_json,
+                 counters_json, steps_json, route_json, run_id, ExecutionState.RUNNING.value,
+                 PersistMode.RESUMABLE.value, owner, generation, now),
+            )
+            if cur.rowcount != 1:
+                raise CheckpointError(f"cannot pause run {run_id!r}: checkpoint or lease changed")
+
     def start_recovery(self, run_id: str, *, owner: str, generation: int) -> int:
         """Validate and claim this suspended checkpoint in one transaction."""
         expired = False
@@ -1698,7 +1726,8 @@ class CheckpointStore:
             ).fetchone()
             if (row is None or row["lease_generation"] != generation
                     or row["state"] not in (ExecutionState.WAITING_FOR_PROVIDER.value,
-                                            ExecutionState.READY_TO_RESUME.value)):
+                                            ExecutionState.READY_TO_RESUME.value,
+                                            ExecutionState.PAUSED.value)):
                 raise CheckpointError(f"cannot resume run {run_id!r}: checkpoint changed")
             lease_expiry = row["lease_expires_at"]
             if row["lease_owner"] is not None and (

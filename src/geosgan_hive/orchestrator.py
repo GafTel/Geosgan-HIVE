@@ -447,6 +447,7 @@ class Supervisor:
     def run(
         self, task: str, *, run_id: str | None = None, selected_agent: str | None = None,
         turn: Callable[[str, str, Callable[[list[Message]], str], str], TurnResult] | None = None,
+        pause_requested: Callable[[], bool] | None = None,
     ) -> OrchestratorResult:
         if selected_agent is not None and selected_agent not in self.agents:
             raise ValueError("selected agent is not configured")
@@ -472,7 +473,8 @@ class Supervisor:
                 self._start_lease_keeper(run_id, owner)
             if turn is None:
                 result = self._run_loop(task, run_id, ctx, root_task_id, resume_owner=owner,
-                                        selected_agent=selected_agent)
+                                        selected_agent=selected_agent,
+                                        pause_requested=pause_requested)
             else:
                 if owner is None:
                     raise CheckpointError("conversation turns require a durable lease")
@@ -539,6 +541,10 @@ class Supervisor:
                 f"run {run_id!r} is an INCOMPLETE checkpoint (resumable mode but no "
                 "transcript stored); refusing to restart the task from missing context"
             )
+        if cp.state == ExecutionState.PAUSED and (
+            not cp.config_json or cp.config_json != self.checkpoint_config_json
+        ):
+            raise CheckpointError("paused run requires its original team configuration")
         if cp.config_json:
             try:
                 HiveConfig.model_validate_json(cp.config_json)
@@ -598,7 +604,8 @@ class Supervisor:
                   route: list[str] | None = None, start_step: int = 1,
                   resume_owner: str | None = None,
                   selected_agent: str | None = None,
-                  supervisor_context: list[Message] | None = None) -> OrchestratorResult:
+                  supervisor_context: list[Message] | None = None,
+                  pause_requested: Callable[[], bool] | None = None) -> OrchestratorResult:
         transcript = transcript if transcript is not None else [
             Message(role="user", content=task, agent="user")
         ]
@@ -626,6 +633,24 @@ class Supervisor:
                     if ctx is not None else "{}",
                     step_count=step,
                 )
+            if (pause_requested is not None and pause_requested() and ctx is not None
+                    and selected_agent is None and supervisor_context is None
+                    and self.checkpoint_store is not None and resume_owner is not None
+                    and not any(t.status == TaskStatus.RUNNING and t.task_id != root_task_id
+                                for t in ctx.tasks())):
+                snapshot = self._transcript_json(transcript)
+                if snapshot is not None:
+                    self.checkpoint_store.pause_running(
+                        run_id, owner=resume_owner, generation=ctx.lease_generation,
+                        step_count=step - 1, transcript_json=snapshot,
+                        counters_json=counters_to_json(ctx.counters_snapshot()),
+                        steps_json=steps_to_json(self._steps_payload(ctx)),
+                        route_json=json.dumps(route),
+                    )
+                    return OrchestratorResult(
+                        task=task, final_answer="Run paused.", route=route, transcript=transcript,
+                        steps=step - 1, run_id=run_id, suspended=True,
+                    )
             stop = check_run_limits(self.usage_tracker, run_id, calls, self.limits)
             if stop is None:
                 stop = self._budget_stop(ctx, root_task_id)
@@ -846,6 +871,10 @@ class Supervisor:
                 f"run {run_id!r} is an INCOMPLETE checkpoint (resumable mode but no "
                 "transcript stored); refusing to restart the task from missing context"
             )
+        if cp.state == ExecutionState.PAUSED and (
+            not cp.config_json or cp.config_json != self.checkpoint_config_json
+        ):
+            raise CheckpointError("paused run requires its original team configuration")
         if cp.config_json:
             try:
                 HiveConfig.model_validate_json(cp.config_json)
