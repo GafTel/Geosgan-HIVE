@@ -616,7 +616,7 @@ class Supervisor:
                 return result
             return self._finalize(run, owner, result, context, history, failed=failed)
 
-        calls = sum(m.role == "assistant" and m.agent == "supervisor" for m in transcript)
+        calls = 0
         for step in range(start_step, self.max_steps + 1):
             if resume_owner is not None:
                 self._check_lease(run_id)  # lost ownership blocks further dispatches
@@ -940,7 +940,7 @@ class Supervisor:
             Message(role="user", content=task, agent="user")
         ]
         route = route if route is not None else []
-        calls = sum(m.role == "assistant" and m.agent == "supervisor" for m in transcript)
+        calls = 0
         for step in range(start_step, self.max_steps + 1):
             if resume_owner is not None:
                 self._check_lease(run_id)  # lost ownership blocks further dispatches
