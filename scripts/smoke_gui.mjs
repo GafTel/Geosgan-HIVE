@@ -176,8 +176,16 @@ try {
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {
     throw new Error("The workspace should keep credentials out of browser storage");
   }
-  await page.getByLabel("Local API token").fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  const operatorToken = page.getByLabel("Local API token");
+  await operatorToken.fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  const [capabilities] = await Promise.all([
+    page.waitForResponse(response => response.url() === new URL("/v1/capabilities", url).href,
+      { timeout: 5000 }),
+    operatorToken.press("Enter"),
+  ]);
+  if (!capabilities.ok() || !(await capabilities.json()).operator) {
+    throw new Error(`Operator unlock failed (capabilities HTTP ${capabilities.status()}).`);
+  }
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   await memoryList.locator("li").first().waitFor();
   const importedText = memoryList.getByText("Revised offline memory.", { exact: true });
