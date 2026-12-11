@@ -120,3 +120,13 @@ the panel, leaving Memory, locking the workspace or reaching the displayed
 expiration. Sensitive notes are excluded from search, ordinary listing and
 export. The server purges expired content when it encounters the note or
 runs an expiry sweep. SQLite backups can still contain older copies.
+
+## Suspended runs
+
+Open a suspended run in **Runs** to see whether it is waiting for an
+eligible provider or ready for operator recovery. The panel shows the
+checkpoint's next check and wait deadline when available. Run owners can
+cancel from that panel. Browser polling reads local status without
+contacting a provider or taking a lease. For runs configured with durable
+resume, use the existing operator recovery procedure. Conversation turns
+still use their separate terminal cancellation and recovery rules.

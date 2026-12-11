@@ -1092,3 +1092,37 @@ async def test_artifact_hardlink_substitution_fails_integrity(tmp_path, monkeypa
         # fails closed (409) — either way no bytes leak
         assert r.status_code in (403, 409)
         assert b"secret-content" not in r.content
+
+
+@pytest.mark.anyio
+async def test_suspended_run_timing_is_owner_scoped_and_can_be_cancelled(tmp_path, monkeypatch):
+    from geosgan_hive.app.security import token_digest
+
+    rt = make_runtime(tmp_path, monkeypatch)
+    run_id = "suspended-fixture"
+    next_attempt = "2099-01-01T00:00:00+00:00"
+    deadline = "2099-01-02T00:00:00+00:00"
+    try:
+        rt.store.create_run(run_id=run_id, owner="worker", task="waiting task", agent="supervisor",
+                            model="ollama/llama3.2")
+        rt.store.set_run_owner(run_id, token_digest(CL_TOK))
+        rt.store.mark_waiting(
+            run_id, owner="worker", error="Waiting fixture", counters_json="{}", steps_json="[]",
+            route_json="[]", transcript_json=None, step_count=0, next_attempt_at=next_attempt,
+            deadline_at=deadline,
+        )
+        async with (
+            make_client(rt, token=CL_TOK) as owner,
+            make_client(rt, token=CL2_TOK) as other,
+        ):
+            path = f"/v1/runs/{run_id}"
+            assert (await other.get(path)).status_code == 404
+            assert (await other.post(f"{path}/cancel")).status_code == 404
+            run = (await owner.get(path)).json()
+            assert run["state"] == "waiting_for_provider"
+            assert run["next_attempt_at"] == next_attempt and run["deadline_at"] == deadline
+            assert (await owner.post(f"{path}/cancel")).json()["cancel_requested"]
+            assert (await owner.get(path)).json()["state"] == "cancelled"
+    finally:
+        rt.shutdown()
+        rt.store.close()

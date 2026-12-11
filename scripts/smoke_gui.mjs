@@ -35,6 +35,14 @@ try {
   await page.getByRole("button", { name: "Run task" }).click();
   await page.locator("#run-detail").getByText("agent says ok").waitFor({ timeout: 15_000 });
 
+  await page.getByRole("button", { name: "Offline suspended run", exact: true }).click();
+  const suspendedRun = page.locator("#run-detail");
+  await suspendedRun.getByText("Waiting for an eligible provider.").waitFor();
+  await suspendedRun.getByText("Next check: 2099-01-01T00:00:00+00:00").waitFor();
+  await suspendedRun.getByText("Wait deadline: 2099-01-02T00:00:00+00:00").waitFor();
+  await suspendedRun.getByRole("button", { name: "Cancel run" }).click();
+  await suspendedRun.getByText("cancelled", { exact: true }).waitFor();
+
   await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByLabel("Project name").fill("Offline smoke project");
   await page.getByRole("button", { name: "Create project" }).click();

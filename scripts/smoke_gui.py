@@ -13,6 +13,7 @@ import pytest
 import uvicorn
 
 from geosgan_hive.app import create_app
+from geosgan_hive.app.security import token_digest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +32,15 @@ def main() -> None:
             "sensitive_notes_enabled": True,
             "allowed_origins": (origin,), "resource_profile": "lightweight",
         })
+        rt.store.create_run(run_id="smoke-waiting", owner="fixture", task="Offline suspended run",
+                            agent="supervisor", model="ollama/llama3.2")
+        rt.store.set_run_owner("smoke-waiting", token_digest(CL_TOK))
+        rt.store.mark_waiting(
+            "smoke-waiting", owner="fixture", error="Synthetic provider wait",
+            counters_json="{}", steps_json="[]", route_json="[]", transcript_json=None,
+            step_count=0, next_attempt_at="2099-01-01T00:00:00+00:00",
+            deadline_at="2099-01-02T00:00:00+00:00",
+        )
         server = uvicorn.Server(uvicorn.Config(
             create_app(rt), host="127.0.0.1", port=port, log_level="warning",
             proxy_headers=False,
