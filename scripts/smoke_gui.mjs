@@ -237,6 +237,11 @@ try {
     hasText: "ollama/offline-first",
   }).getByText("Eligible profile", { exact: true }).waitFor();
   await page.locator("#provider-quotas").getByText("No quota windows recorded.").waitFor();
+  await page.getByRole("button", { name: "Runs", exact: true }).click();
+  await page.getByRole("button", { name: "Offline recoverable run", exact: true }).click();
+  const recoveredRun = page.locator("#run-detail");
+  await recoveredRun.getByRole("button", { name: "Resume run", exact: true }).click();
+  await recoveredRun.getByText("e2e done", { exact: true }).waitFor();
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Chromium GUI smoke passed at desktop and mobile viewport widths.");
 } finally {

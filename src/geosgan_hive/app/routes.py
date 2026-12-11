@@ -45,6 +45,12 @@ class ApprovalDecisionRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class ResumeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lease_generation: int = Field(strict=True, ge=0, le=2**63 - 1)
+
+
 class RecoverRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -239,6 +245,19 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                 409, "run has a live lease or is not recoverable — fail closed"))
         return {"run_id": run_id, "lease_generation": gen, "state": "running"}
 
+    @app.post("/v1/runs/{run_id}/resume", status_code=202)
+    def resume_run(run_id: str, req: ResumeRequest, auth=Depends(get_operator)):
+        row = rt.store.get(run_id)
+        if row is None:
+            raise HTTPException(404, detail=error_body(404))
+        if row.lease_generation != req.lease_generation or not rt.recovery_available(row):
+            raise HTTPException(409, detail=error_body(409, "checkpoint is not ready to resume"))
+        try:
+            queued = rt.submit_recovery(run_id, generation=req.lease_generation)
+        except RuntimeError:
+            raise HTTPException(429, detail=error_body(429, "run queue full — try later")) from None
+        return {"run_id": run_id, "queued": queued}
+
     @app.get("/v1/runs/{run_id}")
     def get_run(run_id: str = Depends(owned_run), auth=Depends(get_auth)):
         row = rt.store.get(run_id)
@@ -252,7 +271,10 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
                     "next_attempt_at": None, "deadline_at": None,
                     "lease_generation": 0, "physical_reserved": 0,
                     "tool_reservations": 0}
-        return _public_run(row)
+        recovery_available = auth.is_operator and rt.recovery_available(row)
+        recovery_pending = recovery_available and rt.recovery_pending(run_id)
+        return {**_public_run(row), "recovery_pending": recovery_pending,
+                "recovery_available": recovery_available and not recovery_pending}
 
     @app.get("/v1/runs/{run_id}/events")
     def get_events(run_id: str = Depends(owned_run),

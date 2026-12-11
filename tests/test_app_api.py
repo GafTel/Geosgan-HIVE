@@ -1250,3 +1250,71 @@ async def test_provider_status_is_operator_only_and_redacts_account_details(rt):
         for private in (pool, anchor, profile.account_fingerprint, "localhost:11434"):
             assert private not in response.text
     assert rt.store.quota_status(pool) == before
+
+
+def seed_recoverable_run(rt, run_id):
+    from datetime import timedelta
+
+    from geosgan_hive.app.security import token_digest
+
+    now = rt.store.utcnow()
+    rt.store.create_run(run_id=run_id, owner="fixture", task="Offline recoverable run",
+                        agent="supervisor", model="ollama/llama3.2")
+    rt.store.mark_waiting(
+        run_id, owner="fixture", error="Synthetic provider wait",
+        counters_json="{}", steps_json="[]", route_json="[]", step_count=0,
+        transcript_json=json.dumps([{"role": "user", "content": "offline", "agent": "user"}]),
+        next_attempt_at=(now - timedelta(seconds=1)).isoformat(),
+        deadline_at=(now + timedelta(hours=1)).isoformat(),
+    )
+    rt.store.set_run_owner(run_id, token_digest(CL_TOK))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel_queued", [False, True])
+async def test_operator_resume_queues_once_and_preserves_run_owner(rt, monkeypatch, cancel_queued):
+    from threading import Event
+
+    import anyio
+
+    run_id = "operator-resume"
+    seed_recoverable_run(rt, run_id)
+    entered, release = Event(), Event()
+    build = rt._build_supervisor
+
+    def wait_before_build(config):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("fixture timed out")
+        return build(config)
+
+    monkeypatch.setattr(rt, "_build_supervisor", wait_before_build)
+    endpoint = f"/v1/runs/{run_id}/resume"
+    async with make_client(rt, token=CL_TOK) as client, make_client(rt) as operator:
+        row = (await operator.get(f"/v1/runs/{run_id}")).json()
+        payload = {"lease_generation": row["lease_generation"]}
+        assert row["recovery_available"]
+        assert (await client.post(endpoint, json=payload)).status_code == 403
+        assert (await operator.post(endpoint, json={"lease_generation": True})).status_code == 422
+        assert (await operator.post(endpoint, json={"lease_generation": 1})).status_code == 409
+        try:
+            response = await operator.post(endpoint, json=payload)
+            assert response.status_code == 202 and response.json()["queued"]
+            assert entered.wait(1)
+            repeated = await operator.post(endpoint, json=payload)
+            assert repeated.status_code == 202 and not repeated.json()["queued"]
+            queued = (await operator.get(f"/v1/runs/{run_id}")).json()
+            assert queued["recovery_pending"] and not queued["recovery_available"]
+            if cancel_queued:
+                assert (await client.post(f"/v1/runs/{run_id}/cancel")).status_code == 200
+        finally:
+            release.set()
+        with anyio.fail_after(5):
+            while run_id in rt._active:
+                await anyio.sleep(0.01)
+        result = await client.get(f"/v1/runs/{run_id}")
+        assert result.status_code == 200
+        assert result.json()["state"] == ("cancelled" if cancel_queued else "completed")
+        if not cancel_queued:
+            assert result.json()["result"] == "e2e done"
+        assert (await operator.post(endpoint, json=payload)).status_code == 409

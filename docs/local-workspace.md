@@ -128,9 +128,11 @@ Open a suspended run in **Runs** to see whether it is waiting for an
 eligible provider or ready for operator recovery. The panel shows the
 checkpoint's retry eligibility time and wait deadline when available. Run owners can
 cancel from that panel. Browser polling reads local status without
-contacting a provider or taking a lease. For runs configured with durable
-resume, use the existing operator recovery procedure. Conversation turns
-still use their separate terminal cancellation and recovery rules.
+contacting a provider or taking a lease. For an eligible durable checkpoint,
+an operator can select **Resume run**. This queues the observed checkpoint
+generation using the same worker limits as a new run. The existing run
+owner can continue monitoring or cancel the run. Conversation turns use
+their separate terminal cancellation and recovery rules.
 Operator recovery respects the stored eligibility time and acquires the
 checkpoint lease atomically. A recovery attempt after the wait deadline
 marks the run failed and retains the transcript and counters already stored

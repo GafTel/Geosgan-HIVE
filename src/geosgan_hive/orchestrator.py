@@ -506,7 +506,8 @@ class Supervisor:
             self._stop_lease_keeper(run_id)
             self._close_run(run_id, ctx, root_task_id)
 
-    def resume(self, run_id: str, *, owner: str | None = None) -> OrchestratorResult:
+    def resume(self, run_id: str, *, owner: str | None = None,
+               expected_generation: int | None = None) -> OrchestratorResult:
         """Resume a suspended run from its durable checkpoint (supervisor-level).
 
         Requires persist_mode=resumable (metadata_only checkpoints are never
@@ -522,6 +523,8 @@ class Supervisor:
         cp = store.get(run_id)
         if cp is None:
             raise CheckpointError(f"no checkpoint found for run {run_id!r}")
+        if expected_generation is not None and cp.lease_generation != expected_generation:
+            raise CheckpointError(f"cannot resume run {run_id!r}: checkpoint changed")
         if cp.state in (ExecutionState.COMPLETED, ExecutionState.FAILED,
                         ExecutionState.CANCELLED):
             raise CheckpointError(f"run {run_id!r} is {cp.state.value}; nothing to resume")
