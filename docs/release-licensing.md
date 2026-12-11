@@ -1,10 +1,9 @@
 # RC1 licensing and redistribution review
 
-The owner conditionally authorized Apache License 2.0 for the GEOSGAN HIVE
-core. Approval covers the core code only. Brand and trademarks, separately
-licensed models, and future independent commercial modules require their
-own terms. The license file and package grant remain pending verification
-of the applicable copyright and redistribution rights.
+The owner authorized Apache License 2.0 for the eligible GEOSGAN HIVE
+core. The scope excludes brand and trademark rights, separately licensed
+models, and future independent commercial modules. Third-party dependencies
+retain their original licenses.
 
 ## Core contribution provenance
 
@@ -46,18 +45,38 @@ termination provision ends service access and the consumer provisions
 preserve accrued rights. No reviewed clause revokes an eligible output
 assignment when a Pro subscription ends.
 
-The historical account agreement and any overrides remain unverified.
-The assignment conveys Mistral's rights and cannot clear rights held by
-others. If a separate agreement or incorporated third-party material
-surfaces, identify the affected files and evaluate the specific grant.
-Preserve compatible material with its required notices, or independently
-reimplement or remove affected code where permission is unavailable.
-Keep account agreements and personal data out of public artifacts.
+On 2026-12-11 the owner's AI-assisted research was checked against
+the official texts. The assignment is in Commercial Terms §3.1 and
+Consumer Terms §4 for both EEA and rest-of-world accounts. Commercial
+§§11.4–11.5 address termination and survival. The Usage Policy governs
+acceptable use and is referenced by the terms. The assignment grants
+only rights Mistral may hold. Copyright protectability still depends
+on applicable law and human contribution. Third-party material can
+carry independent rights. No generated-code attribution obligation
+was found in the reviewed clauses. The Vibe commit attribution remains
+in Git history.
+
+The review scanned added lines and binary changes in all 23 attributed
+commits. The hits concerned internal derivation comments and a schema
+field called `license`. No binary additions or concrete third-party
+licensing restriction surfaced in those diffs. The RC1 tree carries
+synthetic TLS test fixtures and no identified vendored dependency files.
+The standard wheel and sdist omit dependency wheels.
+
+This evidence clears the eligible core for Apache 2.0 release candidate
+preparation. Account-specific overrides remain unverified. If a separate
+agreement or third-party source is identified later, assess its grant
+and preserve required notices or remove affected material before
+distribution. The review found no incorporated material requiring a
+separate upstream NOTICE in the standard artifacts. Dated source
+snapshots, checksums, and diff review results are in the private evidence
+directory.
 
 [Commercial terms](https://legal.mistral.ai/terms/commercial-terms-of-service/) ·
 [EEA consumer terms](https://legal.mistral.ai/terms/eu-consumers-terms-of-service/) ·
 [Rest-of-world consumer terms](https://legal.mistral.ai/terms/row-consumer-terms/) ·
-[Additional terms](https://legal.mistral.ai/terms/additional-terms/)
+[Additional terms](https://legal.mistral.ai/terms/additional-terms/) ·
+[Usage Policy](https://legal.mistral.ai/terms/usage-policy/)
 
 ### Apache packaging qualification
 
@@ -65,9 +84,7 @@ A private offline build from RC1 used the official unmodified Apache 2.0
 text and the SPDX expression `Apache-2.0`. The wheel reported
 `License-Expression: Apache-2.0` and `License-File: LICENSE` and the
 source distribution reported the same expression. Both contained an
-exact copy of the official text. The release tree remains pending the
-rights gate. Determine whether incorporated material carries attribution
-that must be included in NOTICE before distributing the core.
+exact copy of the official text. The candidate now carries that same official LICENSE and SPDX metadata.
 
 [Official legal text](https://www.apache.org/licenses/LICENSE-2.0.txt) ·
 [Apache FAQ](https://www.apache.org/foundation/license-faq.html)
@@ -76,9 +93,9 @@ that must be included in NOTICE before distributing the core.
 
 | Artifact | Verified contents | Redistribution status |
 | --- | --- | --- |
-| RC1 core wheel | Pure Python wheel with no compiled libraries or bundled dependency wheels. Runtime dependencies are declared in metadata. | **Blocked pending rights verification** for the core. |
-| RC1 source distribution | Project source, docs, config, examples, and synthetic test TLS fixtures. It has no bundled dependency wheels. | **Blocked pending rights verification** for the core and any material incorporated into the source. |
-| Linux CPython 3.12 offline bundle | 65 exact registry wheels with SHA-256 integrity. An inventory captured 78 unmodified license or notice entries across these wheels. The original wheels retain their packaging and notices. | **Blocked for public redistribution** pending core rights verification and complete third-party review of native material and notices. The bundle was used for controlled qualification. |
+| RC1 core wheel | Pure Python wheel with no compiled libraries or bundled dependency wheels. Runtime dependencies are declared in metadata. | **Cleared for standard RC preparation** under Apache 2.0. |
+| RC1 source distribution | Project source, docs, config, examples, and synthetic test TLS fixtures. It has no bundled dependency wheels. | **Cleared for standard RC preparation** under Apache 2.0. |
+| Linux CPython 3.12 offline bundle | 65 exact registry wheels with SHA-256 integrity. An inventory captured 78 unmodified license or notice entries across these wheels. The original wheels retain their packaging and notices. | **Blocked for public redistribution** pending complete third-party review of native material and notices. The bundle was used for controlled qualification. |
 | Native dependency contents | 17 of the selected wheels contain native objects. Distribution metadata describes top-level packages and can omit compiled or bundled components. | **Pending** review of exact binary provenance and applicable notice and source obligations. |
 | `tokenizers 0.23.3` | The selected wheel has no detected license file or license expression. The SHA-256-verified source distribution includes the Apache 2.0 license and the Rust dependency lock. | **Pending** matching the selected wheel to its exact build inputs and identifying required notices for compiled components. |
 
@@ -105,7 +122,7 @@ components, including Rust crates.
 
 Keep the portable wheelhouse as qualification evidence until binary
 component, copyright, notice, and source obligations are documented.
-Once core rights are cleared, a viable distribution path is to ship the
+The standard distribution path ships the
 pure-Python wheel and source distribution and let users obtain pinned
 dependencies directly from the original registry before offline use.
 
@@ -123,7 +140,7 @@ files extracted for review.
 
 | Channel | Qualification evidence | Remaining release gate |
 | --- | --- | --- |
-| Standard wheel and sdist | Exact RC1 artifacts match the independently rebuilt checksums. The private standard qualification directory contains both artifacts, their source commit, the hash-pinned API dependency manifest, and SHA-256 sums. | Apply Apache metadata after core rights clearance, rebuild both artifacts reproducibly, and regenerate checksums. Install dependencies directly from PyPI using the hash-pinned requirements and install the verified HIVE artifact with `--no-deps`. |
+| Standard wheel and sdist | Exact RC1 artifacts match the independently rebuilt checksums. The private standard qualification directory contains both artifacts, their source commit, the hash-pinned API dependency manifest, and SHA-256 sums. | Verify the licensed candidate on the three CI platforms and await final owner approval. Install dependencies directly from PyPI using the hash-pinned requirements and install the verified HIVE artifact with `--no-deps`. |
 | Complete offline bundle | Separate locked wheelhouse and prior Fedora offline verification. | Complete notice, attribution, and corresponding-source review for the exact redistributed binaries. Hold this archive until those obligations are satisfied. |
 
 The hash-verified tokenizers sdist contains distinct Rust manifests for

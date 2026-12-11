@@ -948,3 +948,19 @@ build inputs, features, licenses, and source obligations independently.
 The release runtime source is still `35dff24`. Official quota telemetry
 and automatic recovery remain unverified. Keep the 90/10 planning reserve
 and the existing Goal active.
+
+## Checkpoint 32 — Apache 2.0 standard candidate
+
+The exact runtime remains `35dff24`. Reviewed the official historical
+commercial and consumer assignments and the separate Usage Policy.
+All 23 Vibe-attributed diffs were checked for provenance markers and
+binary changes. No concrete third-party grant conflict surfaced.
+The owner-approved Apache 2.0 text and PEP 639 metadata are applied
+to the eligible core. Preserve the existing history and keep the
+offline bundle held separately.
+
+Next verify reproducible builds, license inclusion, clean installs and
+CI for this exact candidate. Keep artifacts private until owner
+approval. The Fedora Ollama probe remains ready for an authorized host.
+Native wheel obligations remain open. Preserve the active Goal and
+90/10 reserve estimate. No official quota telemetry is available.

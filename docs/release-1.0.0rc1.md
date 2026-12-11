@@ -114,8 +114,8 @@ defect. The evidence covers the configured controls and tested fixtures.
 
 ## License options for the owner
 
-The owner conditionally selected Apache License 2.0 for the core. Rights
-verification remains open. This comparison concerns the project code. Keep third-party licenses and notices, and verify exact redistribution
+The owner authorized Apache License 2.0 for the eligible core. The
+[provenance audit](release-licensing.md) records the clearance and its scope. Keep third-party licenses and notices, and verify exact redistribution
 terms for every bundled artifact and separately selected model.
 
 | Option | Commercial use, redistribution and contributions | Future monetization and dependency considerations |
@@ -155,7 +155,9 @@ drafts provide incremental review points.
 | P0 | Stack consolidation and protections | Verified | The candidate inherits the pause branch and includes both patch-equivalent PR #11 fixes. A read-only integration check against main found no conflicts. Actual integration and publication require owner authorization. |
 | P0 | Exact-candidate CI | Implemented but awaiting validation | Run all eight jobs on the candidate draft and record job results. |
 | P0 | Zero-cost and security review | Verified | The release boundary review, installed offline regressions and clean-install capabilities passed. The same 89 locked PyPI pairs matched the audited OSV query. Real external providers remain outside this qualification. |
-| P0 | Project license | Blocked | Apache 2.0 is conditionally authorized. Verify core rights before standard distribution. Track bundled dependency redistribution separately. |
+| P0 | Core project license | Verified | Apache 2.0 applied to eligible core. Bundled dependency redistribution is a separate gate. |
+| P0 | Standard candidate qualification | Implemented but awaiting validation | Run exact licensed-artifact CI on Linux, Windows, and macOS. Obtain owner acceptance before release. |
+| P0 | Complete offline bundle redistribution | Blocked | Exact native component notices and any corresponding-source obligations remain open. |
 | P0 | Release publication | Blocked | Depends on license, required CI, final acceptance and explicit owner authorization. |
 | P1 | Clean install, Chromium and offline workflows | Verified | The installed candidate passed 1,459 offline tests, 17 demonstrations, desktop and mobile Chromium, clean Linux installs and the Fedora wheelhouse smoke. Exact runtime commit `52ad62c`. |
 | P1 | SQLite migration and rollback | Verified | Tested synthetic databases from schemas 13 and 16 and restored their own pre-upgrade snapshots. A second process recovered a paused checkpoint after the first exited abruptly. |
