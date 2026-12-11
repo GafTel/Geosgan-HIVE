@@ -92,6 +92,11 @@ historical cancelled run and a memory summary dependency. They used separate
 database files and Python environments. The schema 13 runtime used a
 verified source checkout.
 
+Schema 17 introduces manual pause states. An installed schema 16 runtime
+rejected the migrated synthetic database and reopened the pre-migration
+snapshot in the rollback drill. Keep that snapshot and the previous
+environment for rollback.
+
 Avoid copying just the main file of an active WAL-mode database. Neither
 forgetting a memory nor uninstalling the app removes data from backup copies.
 To uninstall, stop the server and remove the dedicated virtual environment.
