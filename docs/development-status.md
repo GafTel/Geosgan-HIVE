@@ -823,3 +823,44 @@ an owner decision before open-source release. The Goal is still
 active. Official quota balance and reset time are unavailable. The
 90/10 target remains a planning reserve. Automatic resumption after
 quota exhaustion has not been verified.
+
+## Checkpoint 28 — v1.0.0rc1 local release qualification
+
+`release/v1.0.0-rc1` is stacked on PR #24 at `9a51201`. RC1's runtime
+and dependency versions were finalized at `52ad62c`. Both PRs #23
+and #24 passed all eight jobs. The open drafts #10 through #24 form
+the review chain. Every head except #11 is an ancestor, and both
+divergent #11 commits have patch-equivalent browser fixes in the
+candidate. The read-only integration tree against observed main
+at `069c11a` matched the verified pause tree.
+
+All 1,459 installed offline tests passed with 15 upstream Pydantic
+warnings. Chromium desktop/mobile, all 17 scripted demos, lint and
+compilation passed. All 86 package sources and assets matched the
+installed runtime. Clean wheel and sdist installs passed. A Fedora 44
+CPython 3.12.16 container installed the CPython 3.12 Linux x86-64
+wheelhouse by hash without network access. The earlier failed test
+attempt exhausted executor disk space. Disposable test environments
+were removed before successful reruns.
+
+The installed candidate migrated synthetic schema 13 and 16
+databases to 17 and restored each predecessor's snapshot. A separate
+process recovered a paused checkpoint after abrupt termination.
+The 89 locked PyPI name/version pairs exactly match the previously
+queried OSV set. That response contained no advisories. All provider
+validation in this batch was offline or scripted. This host had
+neither an Ollama executable on PATH nor a default loopback listener.
+
+The measured lightweight fixture completed 45 scripted runs in
+88.22 s. Profile, CPU, RSS, SQLite growth and cancellation results
+are in the release guide and evidence directory. Evidence, wheel,
+sdist and the checksummed portable wheelhouse are under
+`/workspace/hive-mission-evidence/v1-rc1/`.
+
+Next verify every RC1 draft CI job, diagnose any failure, and retain
+the exact-source artifacts for owner review. The license comparison
+is in the candidate guide. The owner must decide the project license
+and approve publication. The Goal remains active. Official remaining
+quota and reset time are unavailable. The 90/10 target remains a
+planning reserve. Automatic resumption after quota exhaustion has
+not been verified.

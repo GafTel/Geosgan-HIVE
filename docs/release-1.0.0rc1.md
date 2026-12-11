@@ -30,6 +30,21 @@ branch. The owner determines the project license and release approval.
 [Scoped memory API and tokens](persistent-memory-engine-m8.md) ·
 [Documents](web-document-engine-w7.md)
 
+### Offline Linux bundle
+
+The Linux x86-64 bundle targets CPython 3.12. From its directory, verify
+`SHA256SUMS`, then install the locked API dependencies and candidate wheel
+in a new user environment.
+
+```bash
+sha256sum -c SHA256SUMS
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --require-hashes --no-index --find-links wheelhouse -r requirements-api.txt
+.venv/bin/python -m pip install --no-index --no-deps geosgan_hive-1.0.0rc1-py3-none-any.whl
+.venv/bin/python -m pip check
+.venv/bin/geosgan-hive --offline-demo
+```
+
 ## Feature and platform boundaries
 
 - Core orchestration, attachments, memory, authorization, checkpointing and
@@ -53,6 +68,32 @@ branch. The owner determines the project license and release approval.
   inference capacity, storage, electricity and network used during optional
   setup can incur costs outside HIVE. HIVE performs no purchases or model
   downloads. Keep cloud features disabled on the trusted Ollama daemon.
+
+## Application measurements
+
+A Linux x86-64 fixture with Python 3.12.14 submitted four concurrent runs
+per profile. Each scripted model call took 200 ms. Startup measures API
+fixture readiness after imports. RSS measures the application process.
+These trials exclude browser and real model memory.
+
+| Profile | Readiness | Idle RSS | Peak RSS | Idle CPU over 2 s | Four-run batch | Peak model calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lightweight | 68.0 ms | 61.8 MiB | 62.2 MiB | 0.016 s | 841.5 ms | 1 |
+| Balanced | 65.0 ms | 61.9 MiB | 62.3 MiB | 0.010 s | 436.7 ms | 2 |
+| Performance | 160.3 ms | 61.7 MiB | 62.3 MiB | 0.002 s | 278.6 ms | 4 |
+
+Cancellation became visible in 2.7–3.7 ms. The already-running scripted
+worker exited after 197–202 ms and recorded a lease-fencing diagnostic.
+The API retained the cancelled state. SQLite and its sidecar files used
+630,176–638,416 bytes after the batches and cancellation probes. The
+Fedora API environment occupied 404 MiB. Probes found no Ollama executable
+on PATH and no listener at its default loopback port, so local model
+loading, real inference and multi-hour hardware stability remain untested.
+
+A separate lightweight trial completed 45 scripted runs in 88.22 seconds.
+Median end-to-end latency was 216.61 ms and sampled RSS peaked at 62.6 MiB.
+SQLite and its sidecars grew by 2,051,760 bytes. The process used 0.492
+CPU seconds during this workload.
 
 ## Release security review
 
@@ -100,19 +141,22 @@ metadata is a screening input for the selected distribution model.
 
 The open drafts form one dependency chain. PR #10 targets main, and each
 subsequent PR through #24 targets the preceding development branch. RC1 starts
-from PR #24 and therefore includes the whole chain. The read-only integration
-check compared against main at `069c11a` and produced the exact tree of
-`9a51201`. The open drafts provide incremental review points.
+from PR #24. Every current head except #11 is an ancestor. Both commits
+unique to #11 are already present as patch-equivalent commits. They add
+mobile diagnostic detail and wrap narrow navigation labels. The candidate's
+Chromium test still exercises those checks. The read-only integration check
+against main at `069c11a` produced the exact tree of `9a51201`. The open
+drafts provide incremental review points.
 
 ## Release checklist
 
 | Priority | Task | State | Dependency and acceptance evidence |
 | --- | --- | --- | --- |
-| P0 | Stack consolidation and protections | Verified | The candidate inherits the pause branch. A read-only merge feasibility check against the observed main tree found no conflicts. Actual integration and publication require owner authorization. |
+| P0 | Stack consolidation and protections | Verified | The candidate inherits the pause branch and includes both patch-equivalent PR #11 fixes. A read-only integration check against main found no conflicts. Actual integration and publication require owner authorization. |
 | P0 | Exact-candidate CI | Implemented but awaiting validation | Run all eight jobs on the candidate draft and record job results. |
-| P0 | Zero-cost and security review | Implemented but awaiting validation | Review the boundary matrix and exact installed security regressions. Real provider tests require approved eligibility and hardware. |
+| P0 | Zero-cost and security review | Verified | The release boundary review, installed offline regressions and clean-install capabilities passed. The same 89 locked PyPI pairs matched the audited OSV query. Real external providers remain outside this qualification. |
 | P0 | Project license | Requires owner decision | Owner selects and authorizes terms before release. |
 | P0 | Release publication | Blocked | Depends on license, required CI, final acceptance and explicit owner authorization. |
-| P1 | Clean install, Chromium and offline workflows | Implemented but awaiting validation | Record exact installed revision, package checksums, smoke tests and source match. |
-| P1 | SQLite migration and rollback | Implemented but awaiting validation | Exercise a prior schema and restore its pre-upgrade snapshot using installed packages. |
+| P1 | Clean install, Chromium and offline workflows | Verified | The installed candidate passed 1,459 offline tests, 17 demonstrations, desktop and mobile Chromium, clean Linux installs and the Fedora wheelhouse smoke. Exact runtime commit `52ad62c`. |
+| P1 | SQLite migration and rollback | Verified | Tested synthetic databases from schemas 13 and 16 and restored their own pre-upgrade snapshots. A second process recovered a paused checkpoint after the first exited abruptly. |
 | P1 | Hardware and long-running validation | Pending | Document measured application-only profile results. Real inference and long-duration device qualification need the corresponding test hardware and an installed model. |
