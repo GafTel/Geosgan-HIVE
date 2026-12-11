@@ -864,3 +864,36 @@ and approve publication. The Goal remains active. Official remaining
 quota and reset time are unavailable. The 90/10 target remains a
 planning reserve. Automatic resumption after quota exhaustion has
 not been verified.
+
+## Checkpoint 29 — conditional license and real-model acceptance
+
+RC1 `35dff24` passed all eight exact-tree jobs on PR #25. The owner
+conditionally authorized Apache-2.0 for the core and reserved brand,
+model and independent commercial rights. Git and public commit metadata
+establish attribution for the observed history, but no rights grant for
+all incorporated contributions was found. Hold the root LICENSE and SPDX
+metadata change until core rights are established. The unmodified official
+Apache text is staged in the evidence directory.
+
+The exact portable bundle contains 65 dependency wheels, including 17
+with native objects. The audit extracted 78 unmodified notices. The
+`tokenizers` binary wheel omits a detected license file. The hash-locked
+source includes Apache 2.0 and a Cargo lock, and the published PyPI
+attestation statement matches the wheel digest. Exact compiled-component
+notice and source obligations remain to be verified before redistributing
+the bundle. See [the licensing review](release-licensing.md).
+
+A controlled host check found no Ollama executable, default loopback
+listener or local Ollama model directory. No real-model result is
+claimed. The [Fedora validation guide](fedora-local-validation.md)
+covers controlled installation and CPU, memory, latency, recovery and
+egress evidence using separately authorized local model files.
+
+Next verify the contribution rights with owner evidence. As independent
+work, continue binary provenance review and run the real-model guide
+when an authorized host with a suitable installed model is available.
+Evidence is under
+`/workspace/hive-mission-evidence/v1-rc1/licensing/`. The Goal remains
+active. Official quota and reset information remain unavailable and
+the 90/10 target remains a planning reserve. Automatic resumption after
+exhausted quota remains unverified.
