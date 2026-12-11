@@ -150,6 +150,10 @@ async function refreshRuns() {
 
 async function inspectRun(runId) {
   clearTimeout(ui.timer);
+  if (ui.run !== runId) {
+    byId("run-events").replaceChildren();
+    byId("run-artifacts").replaceChildren();
+  }
   ui.run = runId;
   const inspection = ++ui.runInspection;
   const id = encodeURIComponent(runId);
@@ -166,7 +170,7 @@ async function inspectRun(runId) {
       const status = run.state === "waiting_for_provider"
         ? "Waiting for an eligible provider." : "Ready for operator recovery.";
       detail.append(element("p", status));
-      if (run.next_attempt_at) detail.append(element("p", `Next check: ${run.next_attempt_at}`));
+      if (run.next_attempt_at) detail.append(element("p", `Retry eligible at: ${run.next_attempt_at}`));
       if (run.deadline_at) detail.append(element("p", `Wait deadline: ${run.deadline_at}`));
     }
     detail.append(action("Cancel run", async () => {

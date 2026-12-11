@@ -125,7 +125,7 @@ runs an expiry sweep. SQLite backups can still contain older copies.
 
 Open a suspended run in **Runs** to see whether it is waiting for an
 eligible provider or ready for operator recovery. The panel shows the
-checkpoint's next check and wait deadline when available. Run owners can
+checkpoint's retry eligibility time and wait deadline when available. Run owners can
 cancel from that panel. Browser polling reads local status without
 contacting a provider or taking a lease. For runs configured with durable
 resume, use the existing operator recovery procedure. Conversation turns

@@ -38,7 +38,7 @@ try {
   await page.getByRole("button", { name: "Offline suspended run", exact: true }).click();
   const suspendedRun = page.locator("#run-detail");
   await suspendedRun.getByText("Waiting for an eligible provider.").waitFor();
-  await suspendedRun.getByText("Next check: 2099-01-01T00:00:00+00:00").waitFor();
+  await suspendedRun.getByText("Retry eligible at: 2099-01-01T00:00:00+00:00").waitFor();
   await suspendedRun.getByText("Wait deadline: 2099-01-02T00:00:00+00:00").waitFor();
   await suspendedRun.getByRole("button", { name: "Cancel run" }).click();
   await suspendedRun.getByText("cancelled", { exact: true }).waitFor();
