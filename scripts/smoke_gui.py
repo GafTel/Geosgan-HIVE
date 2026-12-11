@@ -21,7 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> None:
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_app_api import CL_TOK, OP_TOK, configure_local_model_choices, make_runtime
+    from test_app_api import (
+        CL_TOK,
+        OP_TOK,
+        configure_local_model_choices,
+        make_runtime,
+        seed_recoverable_run,
+    )
 
     with (tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch,
           socket.socket() as sock):
@@ -44,6 +50,7 @@ def main() -> None:
             step_count=0, next_attempt_at="2099-01-01T00:00:00+00:00",
             deadline_at="2099-01-02T00:00:00+00:00",
         )
+        seed_recoverable_run(rt, "smoke-eligible")
         server = uvicorn.Server(uvicorn.Config(
             create_app(rt), host="127.0.0.1", port=port, log_level="warning",
             proxy_headers=False,

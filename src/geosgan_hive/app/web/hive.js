@@ -178,6 +178,12 @@ async function inspectRun(runId) {
       detail.append(element("p", status));
       if (run.next_attempt_at) detail.append(element("p", `Retry eligible at: ${run.next_attempt_at}`));
       if (run.deadline_at) detail.append(element("p", `Wait deadline: ${run.deadline_at}`));
+      if (run.recovery_pending) detail.append(element("p", "Recovery queued."));
+      if (run.recovery_available) detail.append(action("Resume run", async () => {
+        await request(`/v1/runs/${id}/resume`, { method: "POST",
+          data: { lease_generation: run.lease_generation } });
+        if (ui.run === runId && ui.view === "runs") await inspectRun(runId);
+      }));
     }
     detail.append(action("Cancel run", async () => {
       await request(`/v1/runs/${id}/cancel`, { method: "POST" });

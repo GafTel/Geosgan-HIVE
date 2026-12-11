@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..agent_config import HiveConfig
 from ..approvals import ApprovalManager
-from ..checkpoints import CheckpointStore
+from ..checkpoints import CheckpointStore, ExecutionState, PersistMode, RunCheckpoint
 from ..cloud_profiles import (
     ZERO_COST_RELEASE_LOCAL_PROVIDERS,
     BillingEnforcement,
@@ -169,14 +169,25 @@ class ApiRuntime:
         before that, so a crash between claim and execution never duplicates."""
         ev = threading.Event()
 
+        def execute():
+            if model is not None:
+                self._execute_run(run_id, task, agent, ev, model=model)
+            elif conversation_turn is None:
+                self._execute_run(run_id, task, agent, ev)
+            else:
+                self._execute_run(run_id, task, agent, ev, conversation_turn)
+
+        self._enqueue(run_id, execute, cancel_event=ev,
+                      on_accept=lambda: self.set_owner(run_id, auth),
+                      new_only=conversation_turn is not None)
+
+    def _enqueue(self, run_id: str, execute: Callable[[], None], *,
+                 cancel_event: threading.Event | None = None,
+                 on_accept: Callable[[], None] | None = None,
+                 new_only: bool = False) -> bool:
         def work():
             try:
-                if model is not None:
-                    self._execute_run(run_id, task, agent, ev, model=model)
-                elif conversation_turn is None:
-                    self._execute_run(run_id, task, agent, ev)
-                else:
-                    self._execute_run(run_id, task, agent, ev, conversation_turn)
+                execute()
             finally:
                 with self._runs_lock:
                     self._active.pop(run_id, None)
@@ -184,29 +195,76 @@ class ApiRuntime:
                     self._pending.release()
 
         with self._runs_lock:
-            if run_id in self._active or (
-                conversation_turn is not None and self.store.get(run_id) is not None
-            ):
-                return
+            if run_id in self._active or (new_only and self.store.get(run_id) is not None):
+                return False
             if not self._pending.acquire(blocking=False):
                 raise RuntimeError("run queue full — try later")
             try:
-                self.set_owner(run_id, auth)
-                self._cancel_events[run_id] = ev
+                if on_accept is not None:
+                    on_accept()
+                if cancel_event is not None:
+                    self._cancel_events[run_id] = cancel_event
                 self._active[run_id] = self._executor.submit(work)
             except BaseException:
                 self._cancel_events.pop(run_id, None)
                 self._pending.release()
                 raise
+            return True
+
+    def recovery_pending(self, run_id: str) -> bool:
+        with self._runs_lock:
+            return run_id in self._active
+
+    def recovery_available(self, row: RunCheckpoint) -> bool:
+        if (row.state not in (ExecutionState.WAITING_FOR_PROVIDER, ExecutionState.READY_TO_RESUME)
+                or row.persist_mode != PersistMode.RESUMABLE
+                or row.transcript_json is None):
+            return False
+        now = self.store.utcnow()
+        try:
+            if row.next_attempt_at and datetime.fromisoformat(row.next_attempt_at) > now:
+                return False
+            if row.deadline_at and datetime.fromisoformat(row.deadline_at) <= now:
+                return False
+            if row.lease_owner is not None and (
+                row.lease_expires_at is None or datetime.fromisoformat(row.lease_expires_at) > now
+            ):
+                return False
+        except (ValueError, TypeError):
+            return False
+        return True
+
+    def submit_recovery(self, run_id: str, *, generation: int) -> bool:
+        """Queue this exact checkpoint without replacing its API owner."""
+        def recover():
+            try:
+                supervisor = self._build_supervisor(self.hive_config)
+                supervisor.resume(run_id, expected_generation=generation)
+            except Exception as exc:
+                print(f"[hive-api] recovery {run_id} failed: {type(exc).__name__}", flush=True)
+
+        return self._enqueue(run_id, recover)
+
+    def _build_supervisor(self, config: HiveConfig):
+        from ..cloud_profiles import LocalOllamaAdapter
+        from ..factory import build_team
+
+        gateway = self.run_gateway_factory() if self.run_gateway_factory else self.llm_gateway
+        supervisor, agents = build_team(
+            config, gateway, self.tracker, checkpoint_store=self.store,
+            cloud_adapter=LocalOllamaAdapter() if config.cloud is not None else None,
+        )
+        if self.llm_factory is not None:  # offline test/demo hook
+            supervisor.llm = self.llm_factory("supervisor")
+            for name, agent in agents.items():
+                agent.llm = self.llm_factory(name)
+        return supervisor
 
     def _execute_run(self, run_id: str, task: str, agent: str | None,
                      cancel_ev: threading.Event, conversation_turn: Callable[
                          [str, str, Callable[[list[Message]], str], str, threading.Event],
                          TurnResult
                      ] | None = None, *, model: str | None = None) -> None:
-        from ..cloud_profiles import LocalOllamaAdapter
-        from ..factory import build_team
-
         # M7-B: queued-run cancellation — a cancel that arrived before the run
         # row existed is durably marked; the worker creates the run straight
         # into CANCELLED and never executes it (no silent execution after cancel)
@@ -231,15 +289,7 @@ class ApiRuntime:
                         spec.model_copy(update={"model": model}) if spec.name == agent else spec
                         for spec in config.agents
                     ]})
-            gateway = self.run_gateway_factory() if self.run_gateway_factory else self.llm_gateway
-            supervisor, agents = build_team(
-                config, gateway, self.tracker, checkpoint_store=self.store,
-                cloud_adapter=LocalOllamaAdapter() if config.cloud is not None else None,
-            )
-            if self.llm_factory is not None:  # offline test/demo hook
-                supervisor.llm = self.llm_factory("supervisor")
-                for name, a in agents.items():
-                    a.llm = self.llm_factory(name)
+            supervisor = self._build_supervisor(config)
             selected_agent = agent if agent != self.hive_config.supervisor.name else None
             if conversation_turn is None:
                 supervisor.run(task, run_id=run_id, selected_agent=selected_agent)
