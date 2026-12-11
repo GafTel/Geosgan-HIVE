@@ -151,6 +151,7 @@ async function refreshRuns() {
 async function inspectRun(runId) {
   clearTimeout(ui.timer);
   if (ui.run !== runId) {
+    byId("run-detail").textContent = "Loading run…";
     byId("run-events").replaceChildren();
     byId("run-artifacts").replaceChildren();
   }

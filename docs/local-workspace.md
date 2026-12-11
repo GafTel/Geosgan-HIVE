@@ -10,10 +10,11 @@ Host and Origin. Static assets are bundled and use no CDN.
 
 The workspace supports automatic or named-agent tasks, run status, cancellation,
 recorded events, registered artifact downloads, approvals, projects, durable
-conversation turns, conversation notes, memory creation/export/forgetting, and
-read-only model and usage status. **Run turn** starts a supervisor run and links
-it to the selected conversation. **Add note** only saves the message. File
-uploads, browser-side model/provider editing, and pause/resume are pending.
+conversation turns, conversation notes, private attachments, memory
+management, and read-only model and usage status. **Run turn** starts a
+supervisor run and links it to the selected conversation. **Add note**
+saves the message. Browser model and provider editing and interactive
+pause/resume are pending.
 
 | Profile | Concurrent runs | Outstanding run cap | Parallel agents | Output tokens per call cap | Task character cap |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -130,3 +131,4 @@ cancel from that panel. Browser polling reads local status without
 contacting a provider or taking a lease. For runs configured with durable
 resume, use the existing operator recovery procedure. Conversation turns
 still use their separate terminal cancellation and recovery rules.
+[Recovery worker and CLI](../README.md#recovery-worker-and-cli)
