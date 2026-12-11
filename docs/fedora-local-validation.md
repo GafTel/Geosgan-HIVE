@@ -94,3 +94,39 @@ apply to the tested machine and model.
 
 [Authorized document tools](web-document-engine-w7.md) ·
 [Installation and rollback](install-and-rollback.md)
+
+## Produce a machine-readable probe report
+
+On a Fedora workstation with unprivileged user namespaces enabled, enter
+a disposable network namespace before starting either server. From that
+same shell, bring up loopback, start Ollama and HIVE with the settings
+above, and record their PIDs. An ordinary terminal outside this namespace
+cannot access either listener. Run workflow clients from inside it.
+
+```sh
+unshare --user --map-current-user --net bash
+ip link set lo up
+ip -br link
+```
+
+If Fedora policy prevents creating or configuring the namespace, use
+an owner-controlled loopback-only VM. Keep Ollama cloud mode disabled
+and verify the model is already present. For a low-memory trial, a
+quantized Llama 3.2 1B model is a starting point if already available and
+authorized. A 3B model can be evaluated separately if memory permits.
+Model size on disk does not capture RAM needed for context and inference.
+A model passing the direct probe still needs to pass the workflow table.
+
+```sh
+python3 scripts/validate_local_inference.py --model llama3.2:1b \
+  --ollama-pid "$OLLAMA_PID" --hive-pid "$HIVE_PID" \
+  --output fedora-inference.json
+```
+
+The script refuses a namespace with interfaces beyond loopback, disables
+HTTP proxy use and redirects, requires an installed tag, and verifies that
+Ollama reports zero loaded VRAM. It reports direct inference latency,
+token counts, and separate HIVE and Ollama server RSS snapshots and
+process high-water marks. Monitor Ollama runner child processes separately
+for total inference memory and CPU. The script omits model response text.
+Record actual HIVE workflow outcomes separately using the table above.

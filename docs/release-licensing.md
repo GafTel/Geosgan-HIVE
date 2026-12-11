@@ -118,3 +118,29 @@ Audit evidence is under
 unmodified official Apache text, the hash-pinned upstream tokenizers source
 license and Cargo lock, the wheel notice inventory, and unmodified notice
 files extracted for review.
+
+## Independent delivery channels
+
+| Channel | Qualification evidence | Remaining release gate |
+| --- | --- | --- |
+| Standard wheel and sdist | Exact RC1 artifacts match the independently rebuilt checksums. The private standard qualification directory contains both artifacts, their source commit, the hash-pinned API dependency manifest, and SHA-256 sums. | Apply Apache metadata after core rights clearance, rebuild both artifacts reproducibly, and regenerate checksums. Install dependencies directly from PyPI using the hash-pinned requirements and install the verified HIVE artifact with `--no-deps`. |
+| Complete offline bundle | Separate locked wheelhouse and prior Fedora offline verification. | Complete notice, attribution, and corresponding-source review for the exact redistributed binaries. Hold this archive until those obligations are satisfied. |
+
+The hash-verified tokenizers sdist contains distinct Rust manifests for
+the Python binding and library. Its Maturin configuration selects PyO3
+extension-module and ABI3 features. The library manifest declares
+Oniguruma and the C++ suffix-array path among its default features.
+The source lock contains 151 registry package candidates with
+checksums. That candidate set includes optional and platform-specific
+dependencies. Match the exact Linux build configuration and native
+inputs before treating any subset as the shipped component inventory.
+The recorded source build inventory is
+`licensing/tokenizers-source-build-inventory.json` in the evidence directory.
+
+The review of author names and import-related commit subjects found
+no additional named contribution source at RC1. The source review
+cannot verify whether account-specific terms applied or whether any
+generated material incorporated unattributed third-party code. If
+separate terms or imported material were used, retain the relevant terms
+or identify the material privately so its redistribution rights can be
+checked.

@@ -155,7 +155,7 @@ drafts provide incremental review points.
 | P0 | Stack consolidation and protections | Verified | The candidate inherits the pause branch and includes both patch-equivalent PR #11 fixes. A read-only integration check against main found no conflicts. Actual integration and publication require owner authorization. |
 | P0 | Exact-candidate CI | Implemented but awaiting validation | Run all eight jobs on the candidate draft and record job results. |
 | P0 | Zero-cost and security review | Verified | The release boundary review, installed offline regressions and clean-install capabilities passed. The same 89 locked PyPI pairs matched the audited OSV query. Real external providers remain outside this qualification. |
-| P0 | Project license | Blocked | Apache 2.0 is conditionally authorized. Verify core copyright grants and exact third-party redistribution obligations. |
+| P0 | Project license | Blocked | Apache 2.0 is conditionally authorized. Verify core rights before standard distribution. Track bundled dependency redistribution separately. |
 | P0 | Release publication | Blocked | Depends on license, required CI, final acceptance and explicit owner authorization. |
 | P1 | Clean install, Chromium and offline workflows | Verified | The installed candidate passed 1,459 offline tests, 17 demonstrations, desktop and mobile Chromium, clean Linux installs and the Fedora wheelhouse smoke. Exact runtime commit `52ad62c`. |
 | P1 | SQLite migration and rollback | Verified | Tested synthetic databases from schemas 13 and 16 and restored their own pre-upgrade snapshots. A second process recovered a paused checkpoint after the first exited abruptly. |

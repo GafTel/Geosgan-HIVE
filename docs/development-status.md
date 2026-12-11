@@ -926,3 +926,25 @@ on a host with an authorized model. Evidence is under
 The Goal remains active. Official usage and reset telemetry were
 unavailable. The 90/10 target remains a planning reserve. Automatic
 continuation after quota restrictions is unverified.
+
+## Checkpoint 31 — Separate standard and offline qualification
+
+Standard qualification files are staged privately at
+`/workspace/hive-mission-evidence/v1-rc1/standard-qualification/`.
+Both original and independently rebuilt RC1 artifact manifests match.
+The standard directory separately verifies the wheel, sdist, source
+commit, and hash-pinned requirements. Apache grant and publication gates
+remain open. The complete portable archive stays held on native notices
+and source obligations. The tokenizers source inventory now records the
+Maturin/PyO3 configuration and 151 locked registry candidates.
+
+The Fedora direct CPU probe compiled and produced an expected
+machine-readable refusal in this Cloud environment with external
+interfaces. Ollama is unavailable here and the namespace creation test
+failed at the UID map. No real inference or HIVE workflow was measured.
+Next run the documented qualification on a Fedora host with offline
+loopback and an authorized installed model. Continue mapping native
+build inputs, features, licenses, and source obligations independently.
+The release runtime source is still `35dff24`. Official quota telemetry
+and automatic recovery remain unverified. Keep the 90/10 planning reserve
+and the existing Goal active.
