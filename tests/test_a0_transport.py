@@ -399,3 +399,97 @@ def test_https_literal_loopback_pins_ollama_environment(monkeypatch, endpoint):
     with _pinned_ollama_env({"api_base": endpoint}):
         assert os.environ["OLLAMA_API_BASE"] == endpoint
     assert os.environ["OLLAMA_API_BASE"] == sentinel
+
+
+@pytest.mark.anyio
+async def test_async_pinning_serializes_dispatch_and_cancellable_wait(
+    tmp_path, monkeypatch, no_network,
+):
+    import asyncio
+    import os
+    from types import SimpleNamespace
+
+    from geosgan_hive import gateway
+    from geosgan_hive.providers import Provider
+
+    class CheckedLock:
+        """Fail visibly if a contended blocking acquire returns to the async path."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.waiter = asyncio.Event()
+
+        def acquire(self, blocking=True):
+            if self.lock.locked():
+                assert not blocking, "Blocking acquisition on the event loop"
+                self.waiter.set()
+            return self.lock.acquire(blocking)
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            self.acquire()
+
+        def __exit__(self, *_exc):
+            self.release()
+
+    first = "http://127.0.0.1:11434"
+    second = "http://127.0.0.1:11435"
+    configured = "http://127.0.0.1:11436"
+    monkeypatch.setenv("OLLAMA_API_BASE", configured)
+    pin_lock = CheckedLock()
+    monkeypatch.setattr(gateway, "_OLLAMA_ENV_LOCK", pin_lock)
+    gw1, _gate1, store1, _captured1 = _make(tmp_path / "first", first, monkeypatch)
+    gw2, _gate2, store2, _captured2 = _make(tmp_path / "second", second, monkeypatch)
+    active = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def transport(**kwargs):
+        endpoint = kwargs["api_base"]
+        calls.append(endpoint)
+        assert os.environ["OLLAMA_API_BASE"] == endpoint
+        if endpoint == first:
+            active.set()
+            await release.wait()
+            assert os.environ["OLLAMA_API_BASE"] == first
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="local"))],
+            usage=SimpleNamespace(prompt_tokens=5, completion_tokens=1, total_tokens=6),
+        )
+
+    monkeypatch.setattr("litellm.acompletion", transport)
+
+    async def run(gw):
+        return await gw.acomplete([Message("user", "offline")], model=MODEL, max_tokens=8)
+
+    owner = asyncio.create_task(run(gw1))
+    tasks = [owner]
+    try:
+        await asyncio.wait_for(active.wait(), 5)
+        assert ModelGateway()._credentials_for(Provider.OLLAMA).api_base == configured
+        abandoned = asyncio.create_task(run(gw2))
+        tasks.append(abandoned)
+        await asyncio.wait_for(pin_lock.waiter.wait(), 5)
+        abandoned.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await abandoned
+        assert calls == [first]
+        assert os.environ["OLLAMA_API_BASE"] == first
+
+        pin_lock.waiter.clear()
+        queued = asyncio.create_task(run(gw2))
+        tasks.append(queued)
+        await asyncio.wait_for(pin_lock.waiter.wait(), 5)
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(owner, queued), 5) == ["local", "local"]
+        assert calls == [first, second]
+        assert os.environ["OLLAMA_API_BASE"] == configured
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        store1.close()
+        store2.close()

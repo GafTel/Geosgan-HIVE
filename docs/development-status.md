@@ -676,3 +676,43 @@ Add a concurrent asynchronous regression and retain shared sync/async
 endpoint isolation and cancellation safety. The Goal is still active.
 The remaining quota and reset time are unobservable. The 90/10 reserve
 remains a planning target and no automatic quota recovery is verified.
+
+## Checkpoint 24 — cancellable async transport and release licensing
+
+Branch `feat/async-ollama-pinning` is stacked on PR #20 at `703d3db`.
+Runtime `eb94a90` keeps the event loop responsive while awaiting the
+shared Ollama environment pin. The gateway revalidates the dispatch
+after acquiring the pin. A cancelled waiter leaves the active request's
+endpoint untouched. Credential resolution uses the configured endpoint
+even while a different dispatch temporarily pins the process environment.
+
+A bounded offline probe previously timed out after entering the first
+coroutine. The corrected probe completed both simulated calls in
+10.33 ms on this host. This measures a synthetic lock handoff. The
+prior installed package also failed the new regression by inheriting
+the endpoint of an in-flight call. The fixed regression covers verified
+endpoint separation, cancellation, serialization and environment restore.
+
+The installed Python 3.12.14 regression passed 1,454 tests with 15
+upstream Pydantic warnings. Chromium desktop and mobile smoke, all 17
+offline examples, lint and compilation passed. The checkout matched
+all 86 installed runtime and asset files. Wheel and normalized sdist
+rebuilt byte for byte and installed from empty directories. Evidence
+is under `/workspace/hive-mission-evidence/async-pinning/`.
+
+OSV returned no advisories for the 89 public PyPI name/version pairs in
+`uv.lock`. The installed dependency license metadata is recorded in
+`license-metadata.tsv` in the same evidence directory. Repository history
+and package metadata lack a license for GEOSGAN HIVE itself. The owner
+must identify or select the project's license before open-source release.
+Continue independent development and qualification while that decision
+is pending. Version metadata remains at the development baseline.
+
+PR #18 passed all eight jobs. PR #19 and #20 passed browser and distribution
+jobs. Recheck their remaining matrix jobs and the exact async draft CI.
+Next inspect explicit pause and recovery against the current checkpoint
+persistence mode. Follow that with exact-source platform, upgrade and
+rollback qualification. Official remaining OpenAI quota and reset time
+are unavailable. The 90/10 reserve remains a planning target and no
+automatic quota recovery has been verified. Resume on this branch in
+the originating active Goal.
