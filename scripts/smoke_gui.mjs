@@ -35,6 +35,14 @@ try {
   await page.getByRole("button", { name: "Run task" }).click();
   await page.locator("#run-detail").getByText("agent says ok").waitFor({ timeout: 15_000 });
 
+  await page.getByRole("button", { name: "Offline suspended run", exact: true }).click();
+  const suspendedRun = page.locator("#run-detail");
+  await suspendedRun.getByText("Waiting for an eligible provider.").waitFor();
+  await suspendedRun.getByText("Retry eligible at: 2099-01-01T00:00:00+00:00").waitFor();
+  await suspendedRun.getByText("Wait deadline: 2099-01-02T00:00:00+00:00").waitFor();
+  await suspendedRun.getByRole("button", { name: "Cancel run" }).click();
+  await suspendedRun.getByText("cancelled", { exact: true }).waitFor();
+
   await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByLabel("Project name").fill("Offline smoke project");
   await page.getByRole("button", { name: "Create project" }).click();
@@ -168,8 +176,16 @@ try {
   if (await page.evaluate(() => localStorage.length || sessionStorage.length)) {
     throw new Error("The workspace should keep credentials out of browser storage");
   }
-  await page.getByLabel("Local API token").fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  const operatorToken = page.getByLabel("Local API token");
+  await operatorToken.fill(process.env.HIVE_GUI_OPERATOR_TOKEN);
+  const [capabilities] = await Promise.all([
+    page.waitForResponse(response => response.url() === new URL("/v1/capabilities", url).href,
+      { timeout: 5000 }),
+    operatorToken.press("Enter"),
+  ]);
+  if (!capabilities.ok() || !(await capabilities.json()).operator) {
+    throw new Error(`Operator unlock failed (capabilities HTTP ${capabilities.status()}).`);
+  }
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   await memoryList.locator("li").first().waitFor();
   const importedText = memoryList.getByText("Revised offline memory.", { exact: true });

@@ -58,6 +58,7 @@ def _public_run(row) -> dict[str, Any]:
         "agent": row.agent, "model": row.model, "step_count": row.step_count,
         "attempts": row.attempts, "error": row.error, "result": row.result,
         "created_at": row.created_at, "updated_at": row.updated_at,
+        "next_attempt_at": row.next_attempt_at, "deadline_at": row.deadline_at,
         "lease_generation": row.lease_generation,
         "physical_reserved": row.physical_reserved,
         "tool_reservations": row.tool_reservations,
@@ -242,6 +243,7 @@ def register_routes(app: Any, rt: ApiRuntime) -> None:
             return {"run_id": run_id, "state": "queued", "task": None, "agent": None,
                     "model": None, "step_count": 0, "attempts": 0, "error": None,
                     "result": None, "created_at": None, "updated_at": None,
+                    "next_attempt_at": None, "deadline_at": None,
                     "lease_generation": 0, "physical_reserved": 0,
                     "tool_reservations": 0}
         return _public_run(row)

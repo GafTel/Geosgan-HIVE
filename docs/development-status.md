@@ -566,3 +566,27 @@ its Windows and other remaining matrix results. Then continue the
 remaining workspace run controls while preserving explicit provider
 authorization. The Goal is active. The quota reserve remains a planning
 target while official balance and reset timestamps are unavailable.
+
+## Checkpoint 21 — suspended run status and cancellation
+
+Existing owner-scoped run endpoints now expose retry eligibility and the
+wait deadline. The workspace keeps suspended status current and lets
+authorized users cancel. Status reads take no lease and do not contact
+providers. Selection clears the previous run's controls and artifacts.
+The existing operator CLI remains the entry point for explicit recovery.
+
+The full installed suite tested 14599ec. The remaining runtime changes
+are browser-only. The installed browser smoke passed at bed524c, and
+the owner-scoped API test passed after the same server revision was
+reinstalled. All 17 exact-package demos and clean installs passed at
+fe939c3, whose wheel and normalized sdist rebuilt byte for byte.
+Checksummed artifacts for bed524c and logs are under
+`/workspace/hive-mission-evidence/suspended-runs/`.
+
+PRs #16 and #17 passed their eight-job matrices. Next qualify the
+stacked suspended-run draft and scope model selection against the
+configured role and provider policy. The Goal is active. The 90/10
+reserve remains a planning target because no official quota balance
+or reset timestamp is exposed.
+
+The installed offline suite finished with 1445 passed, 15 warnings in 310.93s (0:05:10)

@@ -1,9 +1,10 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const ui = { token: "", generation: 0, view: "runs", run: null, timer: null,
+const ui = { token: "", generation: 0, view: "runs", run: null, runInspection: 0, timer: null,
   conversation: null, pendingTurn: null, memorySearch: 0, sensitiveNoteRequest: 0, shownSensitiveNote: null, sensitiveNoteTimer: null, cursor: 0, capabilities: null };
-const liveStates = new Set(["queued", "running"]);
+const liveStates = new Set(["queued", "running", "waiting_for_provider", "ready_to_resume"]);
+const suspendedStates = new Set(["waiting_for_provider", "ready_to_resume"]);
 
 function announce(message = "") { byId("status").textContent = message; }
 
@@ -149,10 +150,16 @@ async function refreshRuns() {
 
 async function inspectRun(runId) {
   clearTimeout(ui.timer);
+  if (ui.run !== runId) {
+    byId("run-detail").textContent = "Loading run…";
+    byId("run-events").replaceChildren();
+    byId("run-artifacts").replaceChildren();
+  }
   ui.run = runId;
+  const inspection = ++ui.runInspection;
   const id = encodeURIComponent(runId);
   const run = await request(`/v1/runs/${id}`);
-  if (ui.run !== runId || ui.view !== "runs") return;
+  if (inspection !== ui.runInspection || ui.view !== "runs") return;
   const detail = byId("run-detail");
   detail.replaceChildren(
     element("strong", run.state),
@@ -160,9 +167,19 @@ async function inspectRun(runId) {
     element("pre", run.result ?? run.error ?? ""),
   );
   if (liveStates.has(run.state)) {
+    if (suspendedStates.has(run.state)) {
+      const status = run.state === "waiting_for_provider"
+        ? "Waiting for an eligible provider." : "Ready for operator recovery.";
+      detail.append(element("p", status));
+      if (run.next_attempt_at) detail.append(element("p", `Retry eligible at: ${run.next_attempt_at}`));
+      if (run.deadline_at) detail.append(element("p", `Wait deadline: ${run.deadline_at}`));
+    }
     detail.append(action("Cancel run", async () => {
       await request(`/v1/runs/${id}/cancel`, { method: "POST" });
-      await inspectRun(runId);
+      if (ui.run === runId && ui.view === "runs") {
+        await inspectRun(runId);
+        await refreshRuns();
+      }
     }));
     ui.timer = setTimeout(() => work(null, () => inspectRun(runId)), 2300);
   } else {
@@ -170,7 +187,7 @@ async function inspectRun(runId) {
       request(`/v1/runs/${id}/events?limit=20`),
       request(`/v1/sources?run_id=${id}`)
     ]);
-    if (ui.run !== runId || ui.view !== "runs") return;
+    if (inspection !== ui.runInspection || ui.view !== "runs") return;
     list("run-events", results[0].events.map((event) => row(event.type)), "No recorded events.");
     list("run-artifacts", results[1].sources.map((source) => {
       const item = row(source.source_type, element("p", source.locator));
