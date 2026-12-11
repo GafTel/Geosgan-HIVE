@@ -109,32 +109,66 @@ class _OfflineEncoding:
 
 
 _OLLAMA_ENV_LOCK = threading.Lock()
+_OLLAMA_ENV_STATE_LOCK = threading.Lock()
+_OLLAMA_ENV_BEFORE_PIN: dict[str, str] | None = None
+
+
+def _configured_ollama_env() -> dict[str, str]:
+    with _OLLAMA_ENV_STATE_LOCK:
+        if _OLLAMA_ENV_BEFORE_PIN is not None:
+            return _OLLAMA_ENV_BEFORE_PIN
+        return _read_ollama_env()
+
+
+def _read_ollama_env() -> dict[str, str]:
+    api_base = os.environ.get("OLLAMA_API_BASE")
+    return {"OLLAMA_API_BASE": api_base} if api_base is not None else {}
+
+
+@contextlib.contextmanager
+def _override_ollama_env(api_base: str):
+    """Pin LiteLLM's internal Ollama lookups while holding the dispatch lock."""
+    global _OLLAMA_ENV_BEFORE_PIN
+    with _OLLAMA_ENV_STATE_LOCK:
+        original = _read_ollama_env()
+        os.environ["OLLAMA_API_BASE"] = api_base
+        _OLLAMA_ENV_BEFORE_PIN = original
+    try:
+        yield
+    finally:
+        with _OLLAMA_ENV_STATE_LOCK:
+            if original:
+                os.environ.update(original)
+            else:
+                os.environ.pop("OLLAMA_API_BASE", None)
+            _OLLAMA_ENV_BEFORE_PIN = None
 
 
 @contextlib.contextmanager
 def _pinned_ollama_env(kwargs: dict):
-    """A0: LiteLLM resolves SOME internal Ollama calls via the OLLAMA_API_BASE
-    env var or the localhost:11434 default instead of the per-call api_base
-    (e.g. model-info /api/show lookups inside litellm.completion). While a gated
-    local dispatch runs, point that env var at the gate-PINNED literal loopback
-    address, so no unpinned name resolution can occur anywhere in the call.
-    The env var is process-global, so the set-call-restore section is serialized
-    with a lock (gated local dispatches to one shared local endpoint are
-    effectively sequential anyway). Restored afterwards."""
     api_base = str(kwargs.get("api_base") or "")
     if urlsplit(api_base).hostname not in ("127.0.0.1", "::1"):
         yield
         return
-    with _OLLAMA_ENV_LOCK:
-        old = os.environ.get("OLLAMA_API_BASE")
-        os.environ["OLLAMA_API_BASE"] = api_base
-        try:
+    with _OLLAMA_ENV_LOCK, _override_ollama_env(api_base):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def _pinned_ollama_env_async(kwargs: dict):
+    api_base = str(kwargs.get("api_base") or "")
+    if urlsplit(api_base).hostname not in ("127.0.0.1", "::1"):
+        yield
+        return
+    # The lock also protects synchronous dispatches. Waiting for it must leave
+    # the event loop free to finish the owning coroutine or cancel this waiter.
+    while not _OLLAMA_ENV_LOCK.acquire(blocking=False):
+        await asyncio.sleep(0.01)
+    try:
+        with _override_ollama_env(api_base):
             yield
-        finally:
-            if old is None:
-                os.environ.pop("OLLAMA_API_BASE", None)
-            else:
-                os.environ["OLLAMA_API_BASE"] = old
+    finally:
+        _OLLAMA_ENV_LOCK.release()
 
 
 _LITELLM_TRANSPORT_HARDENED = False
@@ -472,31 +506,17 @@ class ModelGateway:
         import litellm
         _harden_litellm_transport()
 
-        if ctx is None:
-            if gate is not None and gate.enabled():
+        if ctx is not None:
+            self._reserve_physical(ctx, run_id)
+        with ctx.sync_semaphore() if ctx is not None else contextlib.nullcontext():
+            if gate is None or not gate.enabled():
+                return litellm.completion(**kwargs)
+            with _pinned_ollama_env(kwargs):
                 gate.finalize_dispatch(model, dispatch_id, run_id=run_id,
                                        lease_owner=owner, lease_generation=gen,
                                        kwargs=kwargs)
-            if gate is not None and gate.enabled():
                 self._zero_cost_proxy_guard(kwargs)
-            with (_pinned_ollama_env(kwargs) if gate is not None and gate.enabled()
-                  else contextlib.nullcontext()):
                 return litellm.completion(**kwargs)
-        self._reserve_physical(ctx, run_id)
-        sem = ctx.sync_semaphore()
-        sem.acquire()
-        try:
-            if gate is not None and gate.enabled():
-                gate.finalize_dispatch(model, dispatch_id, run_id=run_id,
-                                       lease_owner=owner, lease_generation=gen,
-                                       kwargs=kwargs)
-            if gate is not None and gate.enabled():
-                self._zero_cost_proxy_guard(kwargs)
-            with (_pinned_ollama_env(kwargs) if gate is not None and gate.enabled()
-                  else contextlib.nullcontext()):
-                return litellm.completion(**kwargs)
-        finally:
-            sem.release()
 
     async def _dispatch_async(
         self, kwargs: dict[str, Any], *, model: str, run_id: str | None
@@ -512,31 +532,17 @@ class ModelGateway:
         import litellm
         _harden_litellm_transport()
 
-        if ctx is None:
-            if gate is not None and gate.enabled():
+        if ctx is not None:
+            self._reserve_physical(ctx, run_id)
+        async with ctx.semaphore() if ctx is not None else contextlib.nullcontext():
+            if gate is None or not gate.enabled():
+                return await litellm.acompletion(**kwargs)
+            async with _pinned_ollama_env_async(kwargs):
                 gate.finalize_dispatch(model, dispatch_id, run_id=run_id,
                                        lease_owner=owner, lease_generation=gen,
                                        kwargs=kwargs)
-            if gate is not None and gate.enabled():
                 self._zero_cost_proxy_guard(kwargs)
-            with (_pinned_ollama_env(kwargs) if gate is not None and gate.enabled()
-                  else contextlib.nullcontext()):
                 return await litellm.acompletion(**kwargs)
-        self._reserve_physical(ctx, run_id)
-        sem = ctx.semaphore()
-        await sem.acquire()
-        try:
-            if gate is not None and gate.enabled():
-                gate.finalize_dispatch(model, dispatch_id, run_id=run_id,
-                                       lease_owner=owner, lease_generation=gen,
-                                       kwargs=kwargs)
-            if gate is not None and gate.enabled():
-                self._zero_cost_proxy_guard(kwargs)
-            with (_pinned_ollama_env(kwargs) if gate is not None and gate.enabled()
-                  else contextlib.nullcontext()):
-                return await litellm.acompletion(**kwargs)
-        finally:
-            sem.release()
 
     def bind(
         self,
@@ -1066,7 +1072,10 @@ class ModelGateway:
 
     def _credentials_for(self, provider: Provider) -> Credentials:
         if provider not in self._credentials:
-            self._credentials[provider] = resolve_credentials(provider, self._environ)
+            environ = self._environ
+            if provider == Provider.OLLAMA and (environ is None or environ is os.environ):
+                environ = _configured_ollama_env()
+            self._credentials[provider] = resolve_credentials(provider, environ)
         return self._credentials[provider]
 
     def _build_kwargs(

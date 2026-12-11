@@ -73,3 +73,9 @@ category. A transport test verifies rejection before quota reservation
 and provider invocation. An operator must run a trusted local daemon with
 cloud features disabled. HIVE cannot verify how another process implements
 an installed model alias or control that process's outbound connections.
+
+LiteLLM's internal Ollama lookups share a process environment setting. HIVE
+serializes those lookups across synchronous and asynchronous dispatches.
+An asynchronous waiter yields control and can be cancelled before it
+obtains the shared endpoint pin. The gateway revalidates the dispatch
+after acquiring that pin and restores the original environment when done.
