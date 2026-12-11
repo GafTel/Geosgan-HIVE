@@ -84,6 +84,14 @@ snapshot = backup_database("/private/current.db", "/private/backups")
 restore_database("/private/backups/geosgan-hive-backup-....db", "/private/rollback.db")
 ```
 
+Linux verification at development revision `6474581` exercised synthetic
+schema 13 and 15 databases from `069c11a` and `ac397bb`. The current runtime
+migrated them to schema 16. The prior runtimes rejected the newer databases
+and reopened the restored pre-migration snapshots. The drills verified a
+historical cancelled run and a memory summary dependency. They used separate
+database files and Python environments. The schema 13 runtime used a
+verified source checkout.
+
 Avoid copying just the main file of an active WAL-mode database. Neither
 forgetting a memory nor uninstalling the app removes data from backup copies.
 To uninstall, stop the server and remove the dedicated virtual environment.

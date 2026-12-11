@@ -233,7 +233,12 @@ def test_cli_list_show_cancel(tmp_path, capsys):
 
 def test_cli_suspend_then_resume_end_to_end(tmp_path, monkeypatch, capsys):
     _quiet_env(monkeypatch)
-    cfg, db = write_config(tmp_path, mode="wait", persist="resumable")
+    cfg, _ = write_config(tmp_path, mode="wait", persist="resumable")
+    clock = FakeClock()
+    monkeypatch.setattr(
+        "geosgan_hive.cli.CheckpointStore",
+        lambda *args, **kwargs: CheckpointStore(*args, utcnow=clock, **kwargs),
+    )
 
     def failing(**kwargs):
         raise litellm_exc.RateLimitError("429", llm_provider="ollama", model="sup")
@@ -248,6 +253,7 @@ def test_cli_suspend_then_resume_end_to_end(tmp_path, monkeypatch, capsys):
     suspended = store.list_suspended()
     assert len(suspended) == 1
     rid = suspended[0].run_id
+    retry_at = datetime.fromisoformat(suspended[0].next_attempt_at)
     store.close()
 
     def finish(**kwargs):
@@ -259,6 +265,10 @@ def test_cli_suspend_then_resume_end_to_end(tmp_path, monkeypatch, capsys):
         )
 
     monkeypatch.setattr(litellm, "completion", finish)
+    assert main(["--resume", rid, "--agents-config", str(cfg)]) != 0
+    captured = capsys.readouterr()
+    assert "not eligible until" in captured.out + captured.err
+    clock.advance((retry_at - clock()).total_seconds())
     rc = main(["--resume", rid, "--agents-config", str(cfg)])
     assert rc == 0
     out = capsys.readouterr().out
