@@ -20,11 +20,14 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ..agent_config import HiveConfig
 from ..approvals import ApprovalManager
 from ..checkpoints import CheckpointStore
+from ..cloud_profiles import BillingEnforcement, CloudProfileRegistry
+from ..fallback import FallbackMode
 from ..sources import SourceRegistry
 from ..tool_factory import build_tool_gateway
 from ..usage import UsageTracker
@@ -124,11 +127,39 @@ class ApiRuntime:
 
     # ---- execution ---------------------------------------------------------------
 
+    def selectable_models(self, agent: str | None) -> tuple[str, ...]:
+        """Advertise only operator-approved choices that pass the local policy."""
+        config = self.hive_config
+        if not config.cloud or not config.cloud.zero_cost or config.routing is not None:
+            return ()
+        if any((role.fallback or config.fallback).mode in (FallbackMode.WAIT, FallbackMode.HYBRID)
+               for role in (config.supervisor, *config.agents)):
+            return ()  # recovery reconstructs the team from configured defaults
+        if agent is None or agent == config.supervisor.name:
+            spec = config.supervisor
+        else:
+            spec = next((item for item in config.agents if item.name == agent), None)
+        if spec is None or not spec.selectable_models:
+            return ()
+        registry = CloudProfileRegistry.from_config(config.cloud)
+        now = datetime.now(UTC)
+        choices = []
+        for model in dict.fromkeys(spec.selectable_models):
+            profile = registry.profile_for(model)
+            evidence = profile.verification_evidence if profile else None
+            if (model.startswith("ollama/")
+                    and not model.casefold().endswith((":cloud", "-cloud"))
+                    and evidence is not None
+                    and evidence.billing_enforcement == BillingEnforcement.LOCAL_INFERENCE
+                    and registry.live_dispatch_eligible(model, now=now)[0]):
+                choices.append(model)
+        return tuple(choices)
+
     def submit_run(self, *, run_id: str, task: str, agent: str | None,
                    auth, conversation_turn: Callable[
                        [str, str, Callable[[list[Message]], str], str, threading.Event],
                          TurnResult
-                   ] | None = None) -> None:
+                   ] | None = None, model: str | None = None) -> None:
         """Record ownership (durable meta) and enqueue execution. The run row
         itself is created by the orchestrator (supervisor.run) inside the
         worker — the idempotency claim + ownership record are already durable
@@ -137,7 +168,9 @@ class ApiRuntime:
 
         def work():
             try:
-                if conversation_turn is None:
+                if model is not None:
+                    self._execute_run(run_id, task, agent, ev, model=model)
+                elif conversation_turn is None:
                     self._execute_run(run_id, task, agent, ev)
                 else:
                     self._execute_run(run_id, task, agent, ev, conversation_turn)
@@ -167,7 +200,7 @@ class ApiRuntime:
                      cancel_ev: threading.Event, conversation_turn: Callable[
                          [str, str, Callable[[list[Message]], str], str, threading.Event],
                          TurnResult
-                     ] | None = None) -> None:
+                     ] | None = None, *, model: str | None = None) -> None:
         from ..cloud_profiles import LocalOllamaAdapter
         from ..factory import build_team
 
@@ -184,10 +217,21 @@ class ApiRuntime:
                 pass
             return
         try:
+            config = self.hive_config
+            if model is not None:
+                if agent is None or agent == config.supervisor.name:
+                    config = config.model_copy(update={
+                        "supervisor": config.supervisor.model_copy(update={"model": model}),
+                    })
+                else:
+                    config = config.model_copy(update={"agents": [
+                        spec.model_copy(update={"model": model}) if spec.name == agent else spec
+                        for spec in config.agents
+                    ]})
             gateway = self.run_gateway_factory() if self.run_gateway_factory else self.llm_gateway
             supervisor, agents = build_team(
-                self.hive_config, gateway, self.tracker, checkpoint_store=self.store,
-                cloud_adapter=LocalOllamaAdapter() if self.hive_config.cloud is not None else None,
+                config, gateway, self.tracker, checkpoint_store=self.store,
+                cloud_adapter=LocalOllamaAdapter() if config.cloud is not None else None,
             )
             if self.llm_factory is not None:  # offline test/demo hook
                 supervisor.llm = self.llm_factory("supervisor")

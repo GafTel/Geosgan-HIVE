@@ -590,3 +590,46 @@ reserve remains a planning target because no official quota balance
 or reset timestamp is exposed.
 
 The installed offline suite finished with 1445 passed, 15 warnings in 310.93s (0:05:10)
+
+## Checkpoint 22 — operator-approved local model selection
+
+The `feat/workspace-local-models` branch is stacked on PR #18 at
+`e13a1ae`. Runtime `a0f2bbc` adds per-role `selectable_models` to the
+authenticated capabilities response and a scoped per-run override. The
+existing gateway remains responsible for effective endpoint binding, quota
+and dispatch. Routing configurations and teams with provider-wait modes
+retain their configured model behavior. Configuration editing remains a
+local operator action. The scripted fixture verifies the browser sends
+the selected model and the API rejects hosted, unlisted, cross-role and
+cloud-tagged choices.
+
+The installed Python 3.12.14 regression passed 1,447 tests with 15
+upstream Pydantic warnings. The final Chromium 151.0.7922.34 smoke with
+Playwright 1.62.1 passed at desktop and mobile widths. All 17 offline
+examples, lint and compilation passed. Wheel and normalized sdist built
+twice at `607744e` with identical checksums, and both installed offline
+and passed the default CLI checks from empty directories. Logs and
+checksummed builds are under
+`/workspace/hive-mission-evidence/model-selection/`.
+
+PR #18 workflow 48739679384 failed before the operator Memory view
+appeared. The tested merge tree matched `aca4d9a`. The point of failure
+was reproduced locally on the selector stack as an operator unlock with
+no capabilities response. The underlying trigger was intermittent and
+remains unconfirmed. Workflow 48740480451 passed its browser job with an
+explicit capabilities check on `e13a1ae`. The selector branch additionally
+types and verifies the fixture input before submitting and keeps the
+operator import and lock assertions. CI at `607744e` pins the official
+Node.js 24 revisions of checkout, setup-python and upload-artifact.
+Workflow permissions, lockfile, tests and failure conditions are unchanged.
+
+Next verify all jobs for the stacked selector draft and any remaining
+PR #18 jobs. If browser CI fails, inspect the operator-unlock assertion
+and the exact installed dependency versions before rerunning. If it
+passes, continue with operator provider and quota visibility in Settings
+using approved redacted fields and the existing zero-cost gate. Keep
+provider edits constrained to explicit local operator configuration.
+The Goal remains active. Official remaining OpenAI quota and reset time
+are unavailable. The 90/10 reserve remains a planning target. No automatic
+quota recovery has been verified; resume from this branch in the
+originating Goal when execution is available.

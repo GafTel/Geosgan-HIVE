@@ -14,13 +14,14 @@ import uvicorn
 
 from geosgan_hive.app import create_app
 from geosgan_hive.app.security import token_digest
+from geosgan_hive.gateway import ModelGateway
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_app_api import CL_TOK, OP_TOK, make_runtime
+    from test_app_api import CL_TOK, OP_TOK, configure_local_model_choices, make_runtime
 
     with (tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch,
           socket.socket() as sock):
@@ -32,6 +33,8 @@ def main() -> None:
             "sensitive_notes_enabled": True,
             "allowed_origins": (origin,), "resource_profile": "lightweight",
         })
+        configure_local_model_choices(rt)
+        rt.run_gateway_factory = lambda: ModelGateway(tracker=rt.tracker, environ={})
         rt.store.create_run(run_id="smoke-waiting", owner="fixture", task="Offline suspended run",
                             agent="supervisor", model="ollama/llama3.2")
         rt.store.set_run_owner("smoke-waiting", token_digest(CL_TOK))

@@ -92,7 +92,7 @@ function lock() {
   byId("run-detail").textContent = "Select a run.";
   byId("usage").textContent = "";
   byId("resources").replaceChildren();
-  for (const id of ["conversation-project", "memory-project", "run-agent"]) {
+  for (const id of ["conversation-project", "memory-project", "run-agent", "run-model"]) {
     byId(id).replaceChildren();
   }
   byId("append-message").hidden = true;
@@ -453,13 +453,25 @@ onForm("login", async () => {
   }
   byId("run-agent").replaceChildren(new Option("Automatic collaboration", ""),
     ...ui.capabilities.agents.map((agent) => new Option(agent.name, agent.name)));
+  updateRunModels();
   await selectView("runs");
   byId("task").focus();
 });
+function updateRunModels() {
+  const agent = byId("run-agent").value;
+  const role = agent ? ui.capabilities.agents.find((item) => item.name === agent)
+    : ui.capabilities.supervisor;
+  const models = role.selectable_models || [];
+  byId("run-model").replaceChildren(new Option("Configured default", ""),
+    ...models.map((model) => new Option(model, model)));
+  byId("run-model-options").hidden = !models.length;
+}
+byId("run-agent").addEventListener("change", updateRunModels);
 onForm("submit-run", async () => {
+  const model = byId("run-model").value;
   const accepted = await request("/v1/runs", { method: "POST", data: {
     task: byId("task").value, agent: byId("run-agent").value || null,
-    idempotency_key: crypto.randomUUID()
+    idempotency_key: crypto.randomUUID(), ...(model ? { model } : {})
   } });
   byId("task").value = "";
   await refreshRuns();

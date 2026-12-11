@@ -11,10 +11,10 @@ Host and Origin. Static assets are bundled and use no CDN.
 The workspace supports automatic or named-agent tasks, run status, cancellation,
 recorded events, registered artifact downloads, approvals, projects, durable
 conversation turns, conversation notes, private attachments, memory
-management, and read-only model and usage status. **Run turn** starts a
+management, local model selection for tasks, and usage status. **Run turn** starts a
 supervisor run and links it to the selected conversation. **Add note**
-saves the message. Browser model and provider editing and interactive
-pause/resume are pending.
+saves the message. Browser provider configuration and interactive pause/resume
+are pending.
 
 | Profile | Concurrent runs | Outstanding run cap | Parallel agents | Output tokens per call cap | Task character cap |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -132,3 +132,20 @@ contacting a provider or taking a lease. For runs configured with durable
 resume, use the existing operator recovery procedure. Conversation turns
 still use their separate terminal cancellation and recovery rules.
 [Recovery worker and CLI](../README.md#recovery-worker-and-cli)
+
+## Selecting a local model for a task
+
+The **Runs** form uses the configured default unless you choose an approved
+alternative. Add `selectable_models` to the corresponding supervisor or
+specialist block in the team YAML to offer alternatives. Each exact
+`ollama/<model>` ID must already have an eligible zero-cost profile with
+local-inference evidence. Use an offline Ollama daemon with cloud features
+disabled and approve only models installed on that daemon. The workspace
+does not probe, install, or download models.
+
+The supervisor preference applies to automatic tasks. A named-agent task
+changes that specialist's preference for that run only. Existing fallback
+and dispatch policies apply. The selector is unavailable when a routing block
+is configured or the team can suspend while waiting for a provider, because
+operator recovery reloads the team configuration. Conversation turns keep
+their existing configured policy.

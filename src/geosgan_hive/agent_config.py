@@ -55,6 +55,7 @@ class AgentSpec(BaseModel):
     description: str
     system_prompt: str
     model: str  # '<provider>/<model>', e.g. 'mistral/mistral-large-latest'
+    selectable_models: tuple[str, ...] = ()  # opt-in for API/UI run submissions
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     permissions: Permissions = Field(default_factory=Permissions)
     limits: Limits = Field(default_factory=Limits)
