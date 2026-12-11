@@ -659,3 +659,33 @@ def test_zero_cost_cross_provider_fallback_needs_profile(tmp_path, litellm_spy, 
     gate_legacy = ZeroCostGate(reg_legacy, store, adapter=ExactAdapter())
     assert gate_legacy.candidate_billing_ok("mistral/mistral-large-latest")[0] is True
     store.close()
+
+
+def test_release_gate_requires_loopback_for_nonlocal_billing_claim(tmp_path, litellm_spy):
+    endpoint = "https://ollama.example.invalid"
+    profile = free_profile(verification_evidence=evidence(
+        billing_enforcement="provider_hard_limit", endpoint=endpoint,
+    ))
+    gate, store = make_gate(tmp_path, [profile])
+    try:
+        gw = make_gateway(store, gate)
+        gw._environ["OLLAMA_API_BASE"] = endpoint
+        with pytest.raises(CloudConfigError, match="requires a loopback endpoint"):
+            gw.complete([Message("user", "offline")], model=M1, max_tokens=16)
+        assert not litellm_spy
+        assert store.quota_status(POOL_A) == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("model", ["ollama/demo:cloud", "ollama/demo-cloud:latest"])
+def test_release_gate_blocks_ollama_cloud_tags(tmp_path, litellm_spy, model):
+    gate, store = make_gate(tmp_path, [free_profile(model=model)])
+    try:
+        gw = make_gateway(store, gate)
+        with pytest.raises(CloudConfigError, match="Ollama cloud model tags"):
+            gw.complete([Message("user", "offline")], model=model, max_tokens=16)
+        assert not litellm_spy
+        assert store.quota_status(POOL_A) == []
+    finally:
+        store.close()

@@ -64,3 +64,12 @@ capability probe and bounded worker launch.
 The sensitive-note release gates, storage and restore evidence, and
 encryption option review are in the dedicated audit.
 [Sensitive memory audit](sensitive-memory-audit.md)
+
+### Ollama runtime boundary
+
+In zero-cost mode, the release gate rejects recognized Ollama cloud model
+tags and requires a pinned loopback destination for every allowed billing
+category. A transport test verifies rejection before quota reservation
+and provider invocation. An operator must run a trusted local daemon with
+cloud features disabled. HIVE cannot verify how another process implements
+an installed model alias or control that process's outbound connections.

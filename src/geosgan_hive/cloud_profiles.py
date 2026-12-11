@@ -516,6 +516,9 @@ class CloudProfileRegistry:
                 "regardless of evidence-vault state until a future separately "
                 "authorized gate establishes provider-enforced zero-cost guarantees"
             )
+        model_name = model.casefold()
+        if model_name.endswith((":cloud", "-cloud")) or "-cloud:" in model_name:
+            return False, "zero-cost release gate denies Ollama cloud model tags"
         if not p.verification_current(now):
             if p.verified_at is not None and p.verified_at > now:
                 return False, f"verification timestamp for {model!r} is in the future"
