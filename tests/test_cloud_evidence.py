@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -144,10 +144,28 @@ def test_eligible_only_with_exact_binding(tmp_path):
     # endpoint substitution
     assert vault.eligible_for_live_dispatch(
         **{**base, "endpoint": "https://evil.example.com"})[1] == "ENDPOINT_MISMATCH"
+    assert vault.eligible_for_live_dispatch(
+        **{**base, "endpoint": None}) == (False, "ENDPOINT_MISMATCH")
     # provider mismatch
     assert vault.eligible_for_live_dispatch(
         **{**base, "provider_id": "openrouter"})[1] == "NO_PROVIDER_ENFORCED_EVIDENCE"
     store.close()
+
+
+def test_old_evidence_with_offset_expires_at_the_same_instant(tmp_path):
+    store = _store(tmp_path)
+    try:
+        vault = CloudEvidenceVault(store, accept_provider_enforced=True)
+        offset = timezone(timedelta(hours=5, minutes=30))
+        collected = (NOW - timedelta(days=1, minutes=1)).astimezone(offset)
+        vault.record(_rec(collected_at=collected, ttl_days=1))
+        assert not vault.list_evidence()
+        assert vault.eligible_for_live_dispatch(
+            provider_id="groq", model_id="groq/llama-3.3-70b-versatile",
+            endpoint="https://api.groq.com/openai/v1", account_fingerprint=FP,
+        ) == (False, "EVIDENCE_EXPIRED")
+    finally:
+        store.close()
 
 
 def test_expiry_and_revocation_invalidate(tmp_path):

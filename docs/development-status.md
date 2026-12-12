@@ -991,3 +991,27 @@ y hashes por objeto. Resolver avisos de crates y fuentes incorporadas
 antes de distribuir. El candidato `86aa579` y runtime `35dff24`
 siguen congelados, con aceptación Fedora pendiente. Goal activo.
 Reserva 90/10 estimada. Telemetría de cuota no verificada.
+
+## Checkpoint 35 — v1.1 M1, vinculación y caducidad de evidencia
+
+Rama `dev/v1.1-zero-cost-cloud`, desde `61bc26c`. Dos regresiones
+fallaron antes del cambio. La evidencia de un endpoint concreto
+aceptaba una solicitud cuyo endpoint faltaba. La comparación textual
+de fechas podía mantener vigente evidencia caducada si el huso
+horario de la fila difería del reloj. La corrección usa la identidad
+del endpoint y compara instantes, también para filas ya almacenadas.
+Se conserva la puerta de producción y no se habilita proveedor alguno.
+
+La revisión de proveedores sigue documental. Gemini, Groq, Cloudflare
+y OpenRouter requieren evidencia independiente de una barrera de cobro
+vinculada a una cuenta, credencial y operación concretas. Próxima tarea
+de implementación: pruebas sintéticas para enlazar alcance de cuota,
+operación y referencia de evidencia en el registro existente. Las
+reglas de fallback, reconciliación y exposición de estados se validan
+después sin activar despacho remoto.
+
+En paralelo se verificó el componente llhttp y su aviso MIT en el
+wheel exacto de aiohttp. Bundle offline retenido. El candidato
+`86aa579`, el runtime `35dff24`, Apache 2.0 y el kit privado de
+Fedora siguen intactos. La aceptación real espera el informe del dueño.
+Goal activo y reserva 90/10 estimada.

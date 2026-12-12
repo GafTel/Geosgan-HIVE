@@ -269,15 +269,15 @@ class CloudEvidenceVault:
             if not include_revoked:
                 cond.append("revoked=0")
             if not include_expired:
-                cond.append("expires_at > ?")
+                cond.append("julianday(expires_at) > julianday(?)")
                 params.append(now)
             if cond:
                 q += " WHERE " + " AND ".join(cond)
-            q += " ORDER BY collected_at DESC, evidence_id DESC LIMIT ?"
+            q += " ORDER BY julianday(collected_at) DESC, evidence_id DESC LIMIT ?"
             rows = self.store._conn.execute(q, (*params, min(limit, self.MAX_ROWS))).fetchall()
         out = [{k: r[k] for k in r.keys()} for r in rows]
         for r in out:
-            r["expired"] = r["expires_at"] <= now
+            r["expired"] = datetime.fromisoformat(r["expires_at"]) <= datetime.fromisoformat(now)
         return out
 
     def audit_trail(self, evidence_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -310,7 +310,6 @@ class CloudEvidenceVault:
         candidates = [r for r in rows if r["evidence_class"] == "provider_enforced"]
         if not candidates:
             return False, E_NO_PROVIDER_ENFORCED
-        now_iso = now.isoformat(timespec="milliseconds")
         first_reason = None
         for r in candidates:
             # a record is usable only if it passes EVERY binding/check; scan all
@@ -318,14 +317,13 @@ class CloudEvidenceVault:
             reason = None
             if r["revoked"]:
                 reason = E_REVOKED
-            elif r["expires_at"] <= now_iso:
+            elif datetime.fromisoformat(r["expires_at"]) <= now:
                 reason = E_EXPIRED
             elif r["provider_id"] != provider_id:
                 reason = E_PROVIDER_MISMATCH
             elif r["model_id"] is not None and r["model_id"] != model_id:
                 reason = E_MODEL_MISMATCH
-            elif r["endpoint"] is not None and endpoint is not None \
-                    and r["endpoint"] != endpoint:
+            elif r["endpoint"] is not None and r["endpoint"] != endpoint:
                 reason = E_ENDPOINT_MISMATCH
             elif r["credential_fingerprint"] != account_fingerprint:
                 reason = E_CREDENTIAL_MISMATCH
@@ -336,7 +334,7 @@ class CloudEvidenceVault:
                 reason = E_CHARGEABLE_OVERAGE
             elif r["source"] not in AUTHENTICATED_SOURCES or not r["collection_method"]:
                 reason = E_UNAUTHENTICATED_SOURCE
-            elif r["collected_at"] > now_iso:
+            elif datetime.fromisoformat(r["collected_at"]) > now:
                 reason = E_FUTURE_TIMESTAMP
             if reason is None:
                 return True, E_OK  # one fully-valid record is sufficient

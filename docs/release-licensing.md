@@ -191,3 +191,13 @@ binario ni la totalidad de la procedencia. No se distribuye el
 wheelhouse. El siguiente paso es mapear esas rutas a los manifiestos
 de las versiones exactas, conservar avisos originales y resolver
 cualquier obligación de acceso al código correspondiente antes del GO.
+
+### aiohttp y llhttp
+
+El sdist de aiohttp 3.14.5 coincide con el SHA-256 de `uv.lock`.
+La extensión `_http_parser` del wheel exacto define `llhttp_init`.
+El wheel incluye `dist-info/licenses/vendor/llhttp/LICENSE`, idéntico
+al aviso MIT de `vendor/llhttp/LICENSE` en la fuente fijada. Conservar
+ese aviso y su copyright si se redistribuye el wheel. La licencia MIT
+de este componente no exige entregar su fuente. Esto solo verifica
+llhttp y no habilita la redistribución del bundle.
